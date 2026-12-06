@@ -38,6 +38,13 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | Páginas travadas zeradas pelo kernel ao término do processo (`MADV_ZERO_WIRED_PAGES`) | `secmem_darwin.go` |
 | Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
 | Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
+| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `qml/Main.qml` (`run`), `bridge.go` (`receivePassphrase`) |
+| Senha guardada em memória travada (`secmem`) enquanto aguarda a operação, depois destruída | `bridge.go` (`pending`, `startOperation`) |
+| Senha de confirmação comparada no QML; nunca exibida nem registrada | `qml/Main.qml` |
+| Campo com `echoMode` de senha, sem sugestão de texto nem autocorreção | `Kirigami.PasswordField` |
+| Arquivo de saída escrito em temporário no mesmo diretório e renomeado (sem saída parcial) | `internal/service` |
+| Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
+| Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `bridge.go` |
 
 ## Limitações (o que não é garantido)
 
@@ -45,8 +52,13 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
    (`NewScryptRecipient` / `NewScryptIdentity`). Essa cópia não pode ser zerada
    daqui. Esta é a principal lacuna; só uma mudança na biblioteca ou um
    derivador de chave próprio a resolveria.
-2. **A GUI (QML/JavaScript) também mantém a senha** em strings imutáveis antes de
-   chegar ao Go. Isso não pode ser zerado pelo Go.
+2. **A GUI (QML/JavaScript e Qt) também mantém a senha** em strings imutáveis
+   e QString antes de chegar ao Go: o `TextField` guarda o texto até ser limpo,
+   o `QVariant` do `QQmlPropertyMap` cria uma cópia, e o `miqt` converte a
+   string em `QString` com cópia não zerável. Só a cópia no Go vai para memória
+   travada e é destruída; as cópias do lado Qt ficam no heap até o GC. Uma
+   alternativa sem campo de texto (captura de teclas no próprio Go) reduziria
+   essas cópias, mas não foi implementada.
 3. **Cache de CPU e registradores** não são controláveis em espaço de usuário.
 4. **Hibernação** grava a RAM no disco; mitigação depende do sistema (criptografia
    de swap/hibernação), não do programa.
@@ -64,8 +76,12 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
   da origem (`FromBytes`), tamanhos inválidos, desativação de core dumps.
   Código comum em `internal/secmem/secmem.go`; proteções por sistema em
   `secmem_linux.go` e `secmem_darwin.go`.
+- `service`: criptografia e descriptografia de arquivo, escrita atômica,
+  recusa de sobrescrita sem confirmação, recusa de origem e destino iguais.
 - `agecrypt`: senha zerada após sucesso e após erro; demais testes de
   criptografia listados em `agecrypt_test.go`.
 - `secmem_linux_test.go`: `PR_GET_DUMPABLE` = 0 após `Harden`.
+- A GUI é verificada na CI apenas por um teste de fumaça (offscreen, o app
+  deve iniciar sem erro). Não há teste de interação da tela.
 - Não há teste automatizado das páginas de guarda (exigiria provocar uma falha
   de segmentação num processo filho).
