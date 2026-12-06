@@ -2,7 +2,7 @@ name: Build age
 
 on:
   push:
-    branches: [main, import-age-source]
+    branches: [main, import-age-source, gui-skeleton]
   pull_request:
   workflow_dispatch:
 
@@ -33,3 +33,36 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+  build-gui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instala Qt 6 e módulos QML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-declarative-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            build-essential
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gui/go.mod
+          cache-dependency-path: gui/go.sum
+
+      - name: Build
+        run: go build -v -o agegui .
+
+      - name: Upload binário
+        uses: actions/upload-artifact@v4
+        with:
+          name: agegui-linux
+          path: |
+            gui/agegui
+            gui/qml/
