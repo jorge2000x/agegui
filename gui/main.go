@@ -12,11 +12,20 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
+
+	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
 const appVersion = "0.1.0-dev"
 
 func main() {
+	// Antes de qualquer senha ser digitada: sem core dumps e sem leitura da
+	// memória do processo por outros processos (ver secmem.Harden).
+	if err := secmem.Harden(); err != nil {
+		fmt.Fprintln(os.Stderr, "agegui: falha ao endurecer o processo:", err)
+		os.Exit(1)
+	}
+
 	qt.NewQApplication(os.Args)
 	qt.QCoreApplication_SetApplicationName("agegui")
 	qt.QCoreApplication_SetApplicationVersion(appVersion)

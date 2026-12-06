@@ -158,3 +158,51 @@ func TestErrorsDoNotLeakPassphrase(t *testing.T) {
 		t.Fatalf("mensagem de erro contém a senha: %v", err)
 	}
 }
+
+func TestPassphraseWipedAfterUse(t *testing.T) {
+	fastParams(t, 10, 20)
+	pass := []byte(testPass)
+	enc, err := EncryptBytes([]byte("x"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allZero(pass) {
+		t.Fatal("senha não foi zerada após EncryptBytes")
+	}
+
+	pass = []byte(testPass)
+	if _, err := DecryptBytes(enc, pass); err != nil {
+		t.Fatal(err)
+	}
+	if !allZero(pass) {
+		t.Fatal("senha não foi zerada após DecryptBytes")
+	}
+}
+
+func TestPassphraseWipedOnError(t *testing.T) {
+	fastParams(t, 10, 20)
+	short := []byte("curta")
+	if _, err := EncryptBytes([]byte("x"), short); !errors.Is(err, ErrPassphraseTooShort) {
+		t.Fatalf("got %v", err)
+	}
+	if !allZero(short) {
+		t.Fatal("senha curta não foi zerada após erro")
+	}
+
+	wrong := []byte("senha-errada-123")
+	if _, err := DecryptBytes([]byte("lixo"), wrong); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("got %v", err)
+	}
+	if !allZero(wrong) {
+		t.Fatal("senha não foi zerada após erro de descriptografia")
+	}
+}
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}

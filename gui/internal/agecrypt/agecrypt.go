@@ -1,16 +1,19 @@
 // Package agecrypt é uma camada fina sobre a biblioteca oficial do age
 // (filippo.io/age), voltada para criptografia por senha com foco em segurança:
 //
+//   - a senha fica numa região de memória travada (secmem: fora do heap do Go,
+//     sem swap, com páginas de guarda) e é destruída ao fim da operação;
+//   - a senha passada é ZERADA pelo pacote, mesmo em caso de erro: o chamador
+//     não deve reutilizar o slice;
 //   - senhas com tamanho mínimo ao criptografar;
-//   - scrypt com fator de trabalho alto ao criptografar e teto ao descriptografar,
-//     para que um arquivo malicioso não consuma memória e CPU sem limite;
+//   - scrypt com fator de trabalho alto ao criptografar e teto ao descriptografar;
 //   - erros genéricos na descriptografia, sem distinguir senha errada de
-//     arquivo adulterado ou corrompido;
+//     arquivo adulterado ou corrompido, e sem incluir a senha nas mensagens;
 //   - DecryptBytes só devolve texto claro depois de autenticar o arquivo inteiro.
 //
-// Limitação conhecida: a biblioteca age copia a senha internamente como string,
-// e o Go não permite apagar essa cópia da memória. As cópias que este pacote
-// controla (buffers de texto claro em caso de erro) são zeradas.
+// Limitação conhecida: a biblioteca age copia a senha para um slice próprio
+// dentro de NewScryptRecipient/NewScryptIdentity. Essa cópia fica no heap do
+// Go e não pode ser zerada daqui. O pacote só controla as cópias que cria.
 package agecrypt
 
 import (
@@ -20,9 +23,12 @@ import (
 	"fmt"
 	"io"
 	"unicode/utf8"
+	"unsafe"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+
+	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
 // MinPassphraseLength é o número mínimo de caracteres (runas) para criptografar.
@@ -52,7 +58,20 @@ var (
 
 const armorHeader = "-----BEGIN AGE ENCRYPTED FILE-----"
 
-// checkPassphrase valida a senha. Ao criptografar, exige tamanho mínimo.
+// takePassphrase valida a senha, copia para memória travada e ZERA a origem.
+// A origem é zerada também em caso de erro.
+func takePassphrase(pass []byte, encrypting bool) (*secmem.Buffer, error) {
+	if err := checkPassphrase(pass, encrypting); err != nil {
+		clear(pass)
+		return nil, err
+	}
+	buf, err := secmem.FromBytes(pass) // zera pass
+	if err != nil {
+		return nil, fmt.Errorf("protegendo a senha: %w", err)
+	}
+	return buf, nil
+}
+
 func checkPassphrase(pass []byte, encrypting bool) error {
 	if len(pass) == 0 {
 		return ErrEmptyPassphrase
@@ -63,20 +82,27 @@ func checkPassphrase(pass []byte, encrypting bool) error {
 	return nil
 }
 
-// wipe zera um buffer. O compilador pode não garantir isso para todas as
-// cópias, por isso é usado apenas em buffers controlados por este pacote.
-func wipe(b []byte) {
-	clear(b)
+// passString devolve a senha como string SEM copiar: aponta para a memória
+// travada. É seguro porque age copia a senha (`[]byte(password)`) dentro de
+// NewScryptRecipient/NewScryptIdentity, então a string não sobrevive à chamada.
+func passString(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(&b[0], len(b))
 }
 
 // EncryptStream lê src até o fim, criptografa com a senha e escreve em dst.
 // Se armored for true, a saída é texto ASCII (armadura do age).
+// pass é zerado pelo pacote.
 func EncryptStream(dst io.Writer, src io.Reader, pass []byte, armored bool) error {
-	if err := checkPassphrase(pass, true); err != nil {
+	buf, err := takePassphrase(pass, true)
+	if err != nil {
 		return err
 	}
+	defer buf.Destroy()
 
-	recipient, err := age.NewScryptRecipient(string(pass))
+	recipient, err := age.NewScryptRecipient(passString(buf.Bytes()))
 	if err != nil {
 		return ErrEmptyPassphrase
 	}
@@ -108,17 +134,19 @@ func EncryptStream(dst io.Writer, src io.Reader, pass []byte, armored bool) erro
 }
 
 // DecryptStream descriptografa src (binário ou em armadura) e escreve o texto
-// claro em dst.
+// claro em dst. pass é zerado pelo pacote.
 //
 // Atenção: em caso de erro, dst pode já ter recebido parte do texto claro,
 // que NÃO foi autenticada até o fim. O chamador deve descartar a saída quando
 // houver erro. Para bytes em memória, use DecryptBytes, que nunca faz isso.
 func DecryptStream(dst io.Writer, src io.Reader, pass []byte) error {
-	if err := checkPassphrase(pass, false); err != nil {
+	buf, err := takePassphrase(pass, false)
+	if err != nil {
 		return err
 	}
+	defer buf.Destroy()
 
-	identity, err := age.NewScryptIdentity(string(pass))
+	identity, err := age.NewScryptIdentity(passString(buf.Bytes()))
 	if err != nil {
 		return ErrEmptyPassphrase
 	}
@@ -143,7 +171,7 @@ func DecryptStream(dst io.Writer, src io.Reader, pass []byte) error {
 }
 
 // EncryptBytes criptografa plain com a senha e devolve o resultado em armadura
-// ASCII, adequado para copiar e colar ou salvar como texto.
+// ASCII. pass é zerado pelo pacote.
 func EncryptBytes(plain, pass []byte) ([]byte, error) {
 	var out bytes.Buffer
 	if err := EncryptStream(&out, bytes.NewReader(plain), pass, true); err != nil {
@@ -155,10 +183,11 @@ func EncryptBytes(plain, pass []byte) ([]byte, error) {
 // DecryptBytes descriptografa ciphertext (binário ou em armadura).
 // Só devolve o texto claro se o arquivo inteiro foi autenticado; em qualquer
 // erro, nenhum texto claro é retornado e o buffer interno é zerado.
+// pass é zerado pelo pacote.
 func DecryptBytes(ciphertext, pass []byte) ([]byte, error) {
 	var out bytes.Buffer
 	if err := DecryptStream(&out, bytes.NewReader(ciphertext), pass); err != nil {
-		wipe(out.Bytes())
+		clear(out.Bytes())
 		return nil, err
 	}
 	return out.Bytes(), nil
