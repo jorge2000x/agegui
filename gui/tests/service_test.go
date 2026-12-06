@@ -1,8 +1,9 @@
-package service
+package tests
 
 import (
 	"bytes"
 	"errors"
+	"github.com/jorge2000x/agegui/gui/internal/service"
 	"os"
 	"path/filepath"
 	"sync"
@@ -40,7 +41,7 @@ func fixture(t *testing.T) (enc string, plain []byte) {
 			fixErr = err
 			return
 		}
-		fixErr = EncryptFile(src, fixEnc, p, Options{})
+		fixErr = service.EncryptFile(src, fixEnc, p, service.Options{})
 		p.Destroy()
 	})
 	if fixErr != nil {
@@ -71,8 +72,8 @@ func TestMain(m *testing.M) {
 func TestRoundTripFile(t *testing.T) {
 	enc, plain := fixture(t)
 	dst := filepath.Join(t.TempDir(), "saida.txt")
-	if err := DecryptFile(enc, dst, pwBuf(t, pass), Options{}); err != nil {
-		t.Fatalf("DecryptFile: %v", err)
+	if err := service.DecryptFile(enc, dst, pwBuf(t, pass), service.Options{}); err != nil {
+		t.Fatalf("service.DecryptFile: %v", err)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil {
@@ -91,7 +92,7 @@ func TestWrongPassphraseLeavesNoFile(t *testing.T) {
 	enc, _ := fixture(t)
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "saida.txt")
-	if err := DecryptFile(enc, dst, pwBuf(t, "senha-errada-xyz"), Options{}); err == nil {
+	if err := service.DecryptFile(enc, dst, pwBuf(t, "senha-errada-xyz"), service.Options{}); err == nil {
 		t.Fatal("senha errada deveria falhar")
 	}
 	entries, _ := os.ReadDir(dir)
@@ -102,9 +103,9 @@ func TestWrongPassphraseLeavesNoFile(t *testing.T) {
 
 func TestSameFileRejectedBeforeCrypto(t *testing.T) {
 	enc, _ := fixture(t)
-	err := DecryptFile(enc, enc, pwBuf(t, pass), Options{Overwrite: true})
-	if !errors.Is(err, ErrSameFile) {
-		t.Fatalf("got %v, want ErrSameFile", err)
+	err := service.DecryptFile(enc, enc, pwBuf(t, pass), service.Options{Overwrite: true})
+	if !errors.Is(err, service.ErrSameFile) {
+		t.Fatalf("got %v, want service.ErrSameFile", err)
 	}
 }
 
@@ -114,9 +115,9 @@ func TestExistingDestinationNeedsOverwrite(t *testing.T) {
 	if err := os.WriteFile(dst, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := DecryptFile(enc, dst, pwBuf(t, pass), Options{})
-	if !errors.Is(err, ErrExists) {
-		t.Fatalf("got %v, want ErrExists", err)
+	err := service.DecryptFile(enc, dst, pwBuf(t, pass), service.Options{})
+	if !errors.Is(err, service.ErrExists) {
+		t.Fatalf("got %v, want service.ErrExists", err)
 	}
 	if got, _ := os.ReadFile(dst); string(got) != "original" {
 		t.Fatal("destino existente foi alterado sem confirmação")
@@ -125,16 +126,16 @@ func TestExistingDestinationNeedsOverwrite(t *testing.T) {
 
 func TestDirectoryAsSourceRejected(t *testing.T) {
 	dir := t.TempDir()
-	err := DecryptFile(dir, filepath.Join(t.TempDir(), "x"), pwBuf(t, pass), Options{})
-	if !errors.Is(err, ErrNotRegular) {
-		t.Fatalf("got %v, want ErrNotRegular", err)
+	err := service.DecryptFile(dir, filepath.Join(t.TempDir(), "x"), pwBuf(t, pass), service.Options{})
+	if !errors.Is(err, service.ErrNotRegular) {
+		t.Fatalf("got %v, want service.ErrNotRegular", err)
 	}
 }
 
 // Erro antecipado (origem inexistente): o serviço não deve alterar a senha emprestada.
 func TestPassphraseNotChangedOnServiceError(t *testing.T) {
 	p := pwBuf(t, "senha-que-nao-deve-mudar")
-	_ = DecryptFile(filepath.Join(t.TempDir(), "nao-existe"), "x", p, Options{})
+	_ = service.DecryptFile(filepath.Join(t.TempDir(), "nao-existe"), "x", p, service.Options{})
 	if string(p.Bytes()) != "senha-que-nao-deve-mudar" {
 		t.Fatal("service alterou a senha emprestada em erro antecipado")
 	}

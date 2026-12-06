@@ -1,17 +1,7 @@
-// Package service implementa as operações de arquivo da GUI: criptografar e
-// descriptografar arquivos com segurança para o destino. Não depende do Qt.
+// Package service faz as operações de arquivo da GUI.
 //
-// Garantias:
-//   - a saída é escrita num arquivo temporário (0600) no mesmo diretório do destino
-//     e só vira o destino final depois de Sync e Rename atômico;
-//   - em qualquer erro o temporário é removido, então texto claro parcial não
-//     fica no destino;
-//   - origem e destino não podem ser o mesmo arquivo;
-//   - o destino não é sobrescrito sem Options.Overwrite;
-//   - a senha é um buffer emprestado: quem o criou o destrói (ver agecrypt).
-//
-// Limitação: se o processo for morto no meio, o temporário `.agegui-*.tmp` pode
-// sobrar no diretório. Remover um arquivo não apaga seus blocos do disco.
+// A saída vai para um arquivo temporário e só vira o destino no final. Assim,
+// um erro não deixa texto claro parcial no lugar do arquivo.
 package service
 
 import (

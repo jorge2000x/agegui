@@ -1,14 +1,10 @@
 //go:build unix
 
-// Package secmem guarda segredos (senhas) fora do heap do Go, em páginas de
-// memória travadas na RAM, com páginas de guarda, imutabilidade após a cópia
-// e zeragem explícita de todo o backing array.
+// Package secmem guarda segredos fora do heap do Go: em memória travada (sem
+// swap), com páginas de guarda e zeragem ao final.
 //
-// Plataformas: Unix. O código comum fica aqui; as proteções específicas de
-// cada sistema ficam em secmem_linux.go e secmem_darwin.go.
-//
-// Limitações: o pacote não consegue apagar cópias feitas por outras bibliotecas
-// (ex.: a senha copiada internamente pelo age). Ver SECURITY.md.
+// Funciona só em Unix. As proteções de cada sistema ficam em secmem_linux.go e
+// secmem_darwin.go.
 package secmem
 
 import (
@@ -80,9 +76,8 @@ func New(size int) (*Buffer, error) {
 		data:    data[:size],
 		locked:  true,
 	}
-	// Rede de segurança: se o Buffer for coletado sem Destroy, a região é liberada.
-	// Não substitui Destroy. Atenção: o slice de Bytes() não mantém o Buffer vivo;
-	// use runtime.KeepAlive(buf) enquanto o slice estiver em uso.
+	// Se o Buffer for coletado sem Destroy, o GC o libera. Enquanto usar Bytes(),
+	// mantenha o Buffer vivo com runtime.KeepAlive.
 	runtime.SetFinalizer(b, (*Buffer).Destroy)
 	return b, nil
 }

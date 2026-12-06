@@ -1,10 +1,11 @@
 //go:build unix
 
-package secmem
+package tests
 
 import (
 	"bytes"
 	"errors"
+	"github.com/jorge2000x/agegui/gui/internal/secmem"
 	"math"
 	"testing"
 
@@ -12,9 +13,9 @@ import (
 )
 
 func TestNewIsLockedAndZeroed(t *testing.T) {
-	b, err := New(100)
+	b, err := secmem.New(100)
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("secmem.New: %v", err)
 	}
 	defer b.Destroy()
 
@@ -32,7 +33,7 @@ func TestNewIsLockedAndZeroed(t *testing.T) {
 }
 
 func TestWipeAndDestroy(t *testing.T) {
-	b, err := New(64)
+	b, err := secmem.New(64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestWipeAndDestroy(t *testing.T) {
 
 func TestFromBytesZeroesSource(t *testing.T) {
 	src := []byte("senha-que-sera-movida")
-	b, err := FromBytes(src)
+	b, err := secmem.FromBytes(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,17 +72,17 @@ func TestFromBytesZeroesSource(t *testing.T) {
 }
 
 func TestInvalidSize(t *testing.T) {
-	if _, err := New(0); !errors.Is(err, ErrSize) {
-		t.Fatalf("New(0): got %v, want ErrSize", err)
+	if _, err := secmem.New(0); !errors.Is(err, secmem.ErrSize) {
+		t.Fatalf("secmem.New(0): got %v, want secmem.ErrSize", err)
 	}
-	if _, err := New(-5); !errors.Is(err, ErrSize) {
-		t.Fatalf("New(-5): got %v, want ErrSize", err)
+	if _, err := secmem.New(-5); !errors.Is(err, secmem.ErrSize) {
+		t.Fatalf("secmem.New(-5): got %v, want secmem.ErrSize", err)
 	}
 }
 
 func TestHardenDisablesCoreDumps(t *testing.T) {
-	if err := Harden(); err != nil {
-		t.Fatalf("Harden: %v", err)
+	if err := secmem.Harden(); err != nil {
+		t.Fatalf("secmem.Harden: %v", err)
 	}
 	var rl unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_CORE, &rl); err != nil {
@@ -96,7 +97,7 @@ func TestWipeSliceClearsBeyondLen(t *testing.T) {
 	b := make([]byte, 4, 16)
 	copy(b[:16], bytes.Repeat([]byte{0x7F}, 16))
 	b = b[:2] // simula aparar a senha
-	WipeSlice(b)
+	secmem.WipeSlice(b)
 	full := b[:cap(b)]
 	for i, v := range full {
 		if v != 0 {
@@ -106,7 +107,7 @@ func TestWipeSliceClearsBeyondLen(t *testing.T) {
 }
 
 func TestFreezeAllowsReadAndWipe(t *testing.T) {
-	b, err := FromBytes([]byte("senha-congelada-123"))
+	b, err := secmem.FromBytes([]byte("senha-congelada-123"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +124,7 @@ func TestFreezeAllowsReadAndWipe(t *testing.T) {
 }
 
 func TestHugeSizeRejected(t *testing.T) {
-	if _, err := New(math.MaxInt); !errors.Is(err, ErrSize) {
-		t.Fatalf("New(MaxInt): got %v, want ErrSize", err)
+	if _, err := secmem.New(math.MaxInt); !errors.Is(err, secmem.ErrSize) {
+		t.Fatalf("secmem.New(MaxInt): got %v, want secmem.ErrSize", err)
 	}
 }

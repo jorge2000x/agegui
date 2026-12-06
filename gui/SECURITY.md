@@ -38,9 +38,9 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | Páginas travadas zeradas pelo kernel ao término do processo (`MADV_ZERO_WIRED_PAGES`) | `secmem_darwin.go` |
 | Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
 | Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
-| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `qml/Main.qml` (`run`), `bridge.go` (`receivePassphrase`) |
+| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `Main.qml` (`run`), `bridge.go` (`receivePassphrase`) |
 | Senha guardada em memória travada (`secmem`) enquanto aguarda a operação, depois destruída | `bridge.go` (`pending`, `startOperation`) |
-| Senha de confirmação comparada no QML; nunca exibida nem registrada | `qml/Main.qml` |
+| Senha de confirmação comparada no QML; nunca exibida nem registrada | `Main.qml` |
 | Campo com `echoMode` de senha, sem sugestão de texto nem autocorreção | `Kirigami.PasswordField` |
 | Arquivo de saída escrito em temporário no mesmo diretório e renomeado (sem saída parcial) | `internal/service` |
 | Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
@@ -85,8 +85,8 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 - `service`: criptografia e descriptografia de arquivo, escrita atômica,
   recusa de sobrescrita sem confirmação, recusa de origem e destino iguais.
 - `agecrypt`: senha zerada após sucesso e após erro; demais testes de
-  criptografia listados em `agecrypt_test.go`.
-- `secmem_linux_test.go`: `PR_GET_DUMPABLE` = 0 após `Harden`.
+  criptografia listados em `gui/tests/agecrypt_test.go`.
+- `gui/tests/secmem_linux_test.go`: `PR_GET_DUMPABLE` = 0 após `Harden`.
 - A GUI é verificada na CI apenas por um teste de fumaça (offscreen, o app
   deve iniciar sem erro). Não há teste de interação da tela.
 - Não há teste automatizado das páginas de guarda (exigiria provocar uma falha

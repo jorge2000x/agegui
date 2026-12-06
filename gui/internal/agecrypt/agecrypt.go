@@ -1,17 +1,10 @@
-// Package agecrypt é uma camada fina sobre a biblioteca oficial do age
-// (filippo.io/age), voltada para criptografia por senha com foco em segurança.
+// Package agecrypt criptografa e descriptografa com senha, usando a biblioteca
+// oficial do age.
 //
-// Garantias e limites:
-//   - a senha fica numa região travada (secmem: mmap, mlock, PROT_READ, páginas
-//     de guarda) e é destruída ao fim da operação;
-//   - a senha é um *secmem.Buffer emprestado: o pacote só lê; quem o criou o destrói;
-//   - senhas têm tamanho mínimo/máximo e não podem ser apenas espaços ao criptografar;
-//   - operações scrypt são serializadas (uma por vez) para limitar o uso de RAM;
-//   - buffers temporários de streaming são zerados ao término da operação;
-//   - DecryptBytes só devolve texto claro depois de autenticar o arquivo inteiro.
+// A senha fica em memória protegida (secmem). Quem cria o buffer da senha é quem
+// o destrói; este pacote só lê.
 //
-// Limitação conhecida: a biblioteca age copia a senha e aloca estado do scrypt
-// no heap do Go; essas cópias não podem ser zeradas por este pacote.
+// Limite: o age copia a senha no heap do Go, e essa cópia não pode ser apagada.
 package agecrypt
 
 import (
@@ -66,6 +59,15 @@ var (
 	// arquivo adulterado, truncado, em formato inválido ou com trabalho acima do teto.
 	ErrDecrypt = errors.New("não foi possível descriptografar: senha incorreta ou arquivo inválido")
 )
+
+// SetWorkFactorsForTesting troca os fatores de custo do scrypt e devolve a função
+// que restaura os valores anteriores. Use somente em testes: em produção, mantenha
+// os padrões.
+func SetWorkFactorsForTesting(enc, maxDec int) (restore func()) {
+	oldEnc, oldMax := encryptWorkFactor, maxDecryptWorkFactor
+	encryptWorkFactor, maxDecryptWorkFactor = enc, maxDec
+	return func() { encryptWorkFactor, maxDecryptWorkFactor = oldEnc, oldMax }
+}
 
 // passphraseBytes valida a senha emprestada e devolve seus bytes. Não zera nada:
 // o buffer pertence ao chamador, que o destrói.

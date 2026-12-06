@@ -26,9 +26,9 @@ A primeira compilação do miqt demora bastante (vários minutos); as seguintes 
 
 ## Estrutura
 
-- `main.go`: cria a aplicação Qt, expõe valores ao QML e carrega `qml/Main.qml`.
+- `main.go`: cria a aplicação Qt, expõe valores ao QML e carrega `Main.qml`.
 - `version.go`: helpers de versão.
-- `qml/Main.qml`: janela principal.
+- `Main.qml`: janela principal.
 - `internal/agecrypt/`: camada fina sobre `filippo.io/age` (criptografia por senha em armadura ASCII), com testes.
 
 ## Testes

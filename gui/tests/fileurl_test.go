@@ -1,7 +1,8 @@
-package fileurl
+package tests
 
 import (
 	"errors"
+	"github.com/jorge2000x/agegui/gui/internal/fileurl"
 	"testing"
 )
 
@@ -17,12 +18,12 @@ func TestToPath(t *testing.T) {
 		{"file:///home/u/com%20espaco.txt", "/home/u/com espaco.txt"},
 	}
 	for _, c := range cases {
-		got, err := ToPath(c.in)
+		got, err := fileurl.ToPath(c.in)
 		if err != nil {
-			t.Fatalf("ToPath(%q): erro %v", c.in, err)
+			t.Fatalf("fileurl.ToPath(%q): erro %v", c.in, err)
 		}
 		if got != c.want {
-			t.Fatalf("ToPath(%q) = %q, quer %q", c.in, got, c.want)
+			t.Fatalf("fileurl.ToPath(%q) = %q, quer %q", c.in, got, c.want)
 		}
 	}
 }
@@ -34,8 +35,8 @@ func TestRejectsNonLocal(t *testing.T) {
 		"file://servidor-remoto/a.txt",
 		"http://exemplo.com/a.txt",
 	} {
-		if _, err := ToPath(in); !errors.Is(err, ErrNotLocal) {
-			t.Fatalf("ToPath(%q): quer ErrNotLocal, veio %v", in, err)
+		if _, err := fileurl.ToPath(in); !errors.Is(err, fileurl.ErrNotLocal) {
+			t.Fatalf("fileurl.ToPath(%q): quer fileurl.ErrNotLocal, veio %v", in, err)
 		}
 	}
 }

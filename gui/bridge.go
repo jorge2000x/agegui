@@ -17,15 +17,10 @@ import (
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
-// Chaves do QQmlPropertyMap "bridge".
+// Chaves do QQmlPropertyMap "bridge", usadas pelo QML e pelo Go.
 //
-// QML escreve: src, dst, overwrite, armored, pass, op ("encrypt" | "decrypt").
-// Go escreve:  busy, state ("idle" | "working" | "ok" | "error"), message.
-//
-// A senha chega numa única escrita de "pass". O Go a move para memória travada
-// (secmem) no mesmo instante e limpa a chave. Só depois disso o QML escreve "op".
-// Qualquer string Go/QML que contenha a senha é uma cópia que não podemos zerar;
-// ver SECURITY.md.
+// A senha vem numa única escrita de "pass". O Go a guarda em memória protegida e
+// limpa a chave logo em seguida. Depois disso, o QML escreve "op" para começar.
 const (
 	keySrc       = "src"
 	keyDst       = "dst"
@@ -133,8 +128,7 @@ func (b *bridge) startOperation(op string) {
 
 	b.setStatus(true, "working", "Processando…")
 
-	// A goroutine usa "pass" emprestado (só leitura) e o destrói ao terminar. Quem mexe no Qt volta
-	// para a thread principal com mainthread.Wait.
+	// A goroutine usa a senha e a destrói no fim. Para mexer no Qt, volta à thread principal.
 	go func() {
 		var opErr error
 		if op == "encrypt" {

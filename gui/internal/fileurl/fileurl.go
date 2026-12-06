@@ -1,5 +1,5 @@
-// Package fileurl converte o que o FileDialog devolve (URL file:// ou caminho)
-// em caminho local. Qualquer outra origem é recusada.
+// Package fileurl converte o caminho que o FileDialog devolve em caminho local.
+// Só aceita arquivos locais.
 package fileurl
 
 import (

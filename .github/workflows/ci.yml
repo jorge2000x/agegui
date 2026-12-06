@@ -66,4 +66,4 @@ jobs:
           name: agegui-linux
           path: |
             gui/agegui
-            gui/qml/
+            gui/Main.qml
