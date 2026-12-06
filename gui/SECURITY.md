@@ -32,7 +32,6 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | Senha de entrada zerada pelo pacote, também em caso de erro | `takePassphrase`, `secmem.FromBytes` |
 | Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
 | Sem core dumps (`RLIMIT_CORE = 0`) | `secmem.Harden` |
-| Processo não legível por ptrace/proc de outros usuários (`PR_SET_DUMPABLE = 0`, Linux) | `secmem.Harden` |
 | Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
 | Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
 
@@ -49,9 +48,12 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
    de swap/hibernação), não do programa.
 5. **Texto claro de arquivos grandes não é travado**: só a senha vai para memória
    travada. Um arquivo maior que o limite de `RLIMIT_MEMLOCK` não caberia.
-6. **Windows não é suportado** por enquanto: `secmem.New` falha de forma fechada,
-   então criptografar/descriptografar não funciona nessa plataforma.
-7. **Root** lê a memória de qualquer processo; `Harden` não protege contra isso.
+6. **Windows não é suportado**: `secmem` só compila em Unix (Linux e macOS), e
+   `agecrypt` depende dele.
+7. **Root** lê a memória de qualquer processo. Além disso, `Harden` não impede que
+   outros processos do mesmo usuário leiam a memória via ptrace/`/proc`: a proteção
+   `PR_SET_DUMPABLE = 0` (Linux) foi removida ao juntar o pacote num único arquivo,
+   pois ela não existe no macOS.
 8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz `secmem.New`
    falhar. Verifique com `ulimit -l`; o padrão de 8 MiB basta para senhas.
 
@@ -59,6 +61,7 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 
 - `secmem`: travamento (`Locked`), zeragem (`Wipe`, `Destroy`), cópia com zeragem
   da origem (`FromBytes`), tamanhos inválidos, desativação de core dumps.
+  O código-fonte está em `internal/secmem/secmem.go` (arquivo único, Unix).
 - `agecrypt`: senha zerada após sucesso e após erro; demais testes de
   criptografia listados em `agecrypt_test.go`.
 - Não há teste automatizado das páginas de guarda (exigiria provocar uma falha
