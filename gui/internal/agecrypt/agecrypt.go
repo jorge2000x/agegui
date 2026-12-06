@@ -47,10 +47,10 @@ const (
 var (
 	// encryptWorkFactor é log2(N) do scrypt ao criptografar.
 	// Memória usada: aproximadamente 1 KiB × 2^N (1 GiB com N=20, 256 MiB com N=18).
-	encryptWorkFactor = 20
+	encryptWorkFactor = 18
 
 	// maxDecryptWorkFactor é o maior log2(N) aceito ao descriptografar.
-	maxDecryptWorkFactor = 20
+	maxDecryptWorkFactor = 22
 
 	// scryptSem garante uma derivação scrypt por vez no processo.
 	scryptSem = make(chan struct{}, 1)
