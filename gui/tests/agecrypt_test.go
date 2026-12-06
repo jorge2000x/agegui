@@ -13,9 +13,12 @@ import (
 	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
+// testPass é a senha padrão dos testes. Use esta quando o teste não trata de senha.
 const testPass = "senha-de-teste-longa"
 
-// pw cria um buffer protegido com a senha, como a GUI faz. Destruído ao fim do teste.
+// pw cria um buffer seguro com a senha, do mesmo jeito que a GUI faz.
+// O buffer é destruído quando o teste termina, mesmo que ele falhe.
+// Se a criação falhar, o teste para aqui.
 func pw(t *testing.T, s string) *secmem.Buffer {
 	t.Helper()
 	b, err := secmem.FromBytes([]byte(s))
@@ -26,12 +29,19 @@ func pw(t *testing.T, s string) *secmem.Buffer {
 	return b
 }
 
-// fastParams reduz o custo do scrypt só durante o teste.
+// fastParams baixa o custo do scrypt só durante este teste.
+// Sem isso, cada criptografia usaria o custo real: dezenas a centenas de MiB
+// de RAM e segundos de CPU. Os valores anteriores voltam no fim do teste.
+// SetWorkFactorsForTesting é exportado só para estes testes. Eles ficam em
+// outro pacote, então não acessam os internos.
 func fastParams(t *testing.T, enc, maxDec int) {
 	t.Helper()
 	t.Cleanup(agecrypt.SetWorkFactorsForTesting(enc, maxDec))
 }
 
+// TestRoundTripArmored criptografa um texto em armadura (ASCII), descriptografa
+// e confere se a mensagem volta igual. Também confere o cabeçalho da armadura.
+// É o teste básico de ida e volta.
 func TestRoundTripArmored(t *testing.T) {
 	fastParams(t, 10, 20)
 	msg := []byte("segredo do agegui")
@@ -53,9 +63,12 @@ func TestRoundTripArmored(t *testing.T) {
 	}
 }
 
+// TestRoundTripBinaryStream faz ida e volta de dados binários, em modo stream
+// e sem armadura. A mensagem tem vários blocos, então testa mais de um bloco.
+// Confere que a saída não tem cabeçalho de armadura e que o texto volta igual.
 func TestRoundTripBinaryStream(t *testing.T) {
 	fastParams(t, 10, 20)
-	msg := bytes.Repeat([]byte("dados binários\x00\xff"), 50000) // ~700 KB, vários chunks
+	msg := bytes.Repeat([]byte("dados binários\x00\xff"), 50000) // cerca de 850 KB: vários blocos de 64 KiB
 
 	var enc bytes.Buffer
 	if err := agecrypt.EncryptStream(&enc, bytes.NewReader(msg), pw(t, testPass), false); err != nil {
@@ -74,6 +87,9 @@ func TestRoundTripBinaryStream(t *testing.T) {
 	}
 }
 
+// TestEncryptionIsRandomized criptografa a mesma mensagem duas vezes e espera
+// saídas diferentes. Se faltasse sal ou nonce aleatório, as saídas seriam iguais.
+// Isso mostraria, para quem vê o arquivo, que a mensagem se repete.
 func TestEncryptionIsRandomized(t *testing.T) {
 	fastParams(t, 10, 20)
 	a, _ := agecrypt.EncryptBytes([]byte("mesma mensagem"), pw(t, testPass))
@@ -83,6 +99,8 @@ func TestEncryptionIsRandomized(t *testing.T) {
 	}
 }
 
+// TestPassphraseRules confere as regras de senha. Senha vazia e senha curta
+// são recusadas com erro próprio. A regra vale ao criptografar e ao descriptografar.
 func TestPassphraseRules(t *testing.T) {
 	fastParams(t, 10, 20)
 
@@ -101,6 +119,9 @@ func TestPassphraseRules(t *testing.T) {
 	}
 }
 
+// TestWrongPassphraseIsGeneric confere que senha errada dá o erro genérico
+// ErrDecrypt e não devolve texto claro. A mensagem não diz se a senha ou o
+// arquivo está errado. Assim não se dão pistas a quem tenta adivinhar a senha.
 func TestWrongPassphraseIsGeneric(t *testing.T) {
 	fastParams(t, 10, 20)
 	enc, err := agecrypt.EncryptBytes([]byte("x"), pw(t, testPass))
@@ -116,6 +137,9 @@ func TestWrongPassphraseIsGeneric(t *testing.T) {
 	}
 }
 
+// TestTamperedCiphertextRejected troca um bit do conteúdo cifrado, perto do fim.
+// A descriptografia só devolve texto se o arquivo inteiro for autenticado.
+// Sem essa checagem, um arquivo alterado poderia passar como válido.
 func TestTamperedCiphertextRejected(t *testing.T) {
 	fastParams(t, 10, 20)
 	msg := bytes.Repeat([]byte("a"), 200000)
@@ -136,6 +160,8 @@ func TestTamperedCiphertextRejected(t *testing.T) {
 	}
 }
 
+// TestTruncatedCiphertextRejected confere que um arquivo cortado pela metade
+// dá ErrDecrypt. Um arquivo cortado não pode ser aceito como se estivesse completo.
 func TestTruncatedCiphertextRejected(t *testing.T) {
 	fastParams(t, 10, 20)
 	enc, err := agecrypt.EncryptBytes(bytes.Repeat([]byte("b"), 200000), pw(t, testPass))
@@ -149,6 +175,9 @@ func TestTruncatedCiphertextRejected(t *testing.T) {
 	}
 }
 
+// TestWorkFactorCapOnDecrypt confere o teto de custo do scrypt na descriptografia.
+// Um arquivo com custo acima do teto deve ser recusado antes de derivar a chave.
+// Assim um arquivo com custo alto demais não trava a máquina.
 func TestWorkFactorCapOnDecrypt(t *testing.T) {
 	// Criptografa com trabalho 12 e aceita no máximo 11: deve recusar antes de derivar a chave.
 	fastParams(t, 12, 11)
@@ -161,6 +190,8 @@ func TestWorkFactorCapOnDecrypt(t *testing.T) {
 	}
 }
 
+// TestErrorsDoNotLeakPassphrase confere que a mensagem de erro não contém a senha.
+// Mensagens de erro costumam ir para log ou para a tela. A senha não pode sair por ali.
 func TestErrorsDoNotLeakPassphrase(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := "senha-super-secreta-xyz"
@@ -173,7 +204,9 @@ func TestErrorsDoNotLeakPassphrase(t *testing.T) {
 	}
 }
 
-// A senha é emprestada: o pacote não pode alterar nem destruir o buffer do chamador.
+// TestPassphraseBorrowedNotChanged confere que a senha emprestada não muda.
+// A senha é emprestada: quem a criou é quem a destrói.
+// O teste compara o conteúdo antes e depois de criptografar e de descriptografar.
 func TestPassphraseBorrowedNotChanged(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := pw(t, testPass)
@@ -192,6 +225,8 @@ func TestPassphraseBorrowedNotChanged(t *testing.T) {
 	}
 }
 
+// TestPassphraseBorrowedNotChangedOnError é a mesma regra de senha emprestada,
+// mas com erro. A senha curta e a senha errada devem continuar iguais após a falha.
 func TestPassphraseBorrowedNotChangedOnError(t *testing.T) {
 	fastParams(t, 10, 20)
 	short := pw(t, "curta")
@@ -211,8 +246,11 @@ func TestPassphraseBorrowedNotChangedOnError(t *testing.T) {
 	}
 }
 
-// Regressão: um buffer do secmem é somente leitura (PROT_READ) depois de
-// FromBytes. Antes, o pacote tentava zerá-lo e o processo morria com SIGSEGV.
+// TestFrozenBufferFromSecmemWorks é uma regressão.
+// Um buffer do secmem é somente leitura (PROT_READ) depois de FromBytes.
+// Antes, o pacote tentava zerá-lo, e o processo morria com SIGSEGV.
+// Este teste garante que criptografar e descriptografar funcionam com esse buffer,
+// sem tentar escrever nele.
 func TestFrozenBufferFromSecmemWorks(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := pw(t, testPass)
@@ -229,6 +267,8 @@ func TestFrozenBufferFromSecmemWorks(t *testing.T) {
 	}
 }
 
+// TestArmoredWithLeadingWhitespace confere que a armadura é lida mesmo com
+// linhas em branco e espaços antes dela. O age aceita esse formato.
 func TestArmoredWithLeadingWhitespace(t *testing.T) {
 	fastParams(t, 10, 20)
 	enc, err := agecrypt.EncryptBytes([]byte("colado com espaços"), pw(t, testPass))
@@ -245,6 +285,9 @@ func TestArmoredWithLeadingWhitespace(t *testing.T) {
 	}
 }
 
+// TestBlankAndLongPassphraseRejected confere duas recusas de senha.
+// Senha só de espaços dá ErrBlankPassphrase. Senha acima do limite dá
+// ErrPassphraseTooLong. A senha longa tem MaxPassphraseLength + 1 bytes.
 func TestBlankAndLongPassphraseRejected(t *testing.T) {
 	fastParams(t, 10, 20)
 	blank := pw(t, "            ") // 12 espaços
@@ -257,7 +300,9 @@ func TestBlankAndLongPassphraseRejected(t *testing.T) {
 	}
 }
 
-// failWriter e failReader simulam falhas de E/S (disco cheio, leitura com erro).
+// failWriter e failReader são auxiliares de teste. Eles simulam falhas de E/S,
+// como disco cheio (failWriter) ou erro de leitura (failReader). Assim o teste
+// força a falha sem precisar de um disco real com problema.
 type failWriter struct{ err error }
 
 func (w failWriter) Write([]byte) (int, error) { return 0, w.err }
@@ -266,7 +311,10 @@ type failReader struct{ err error }
 
 func (r failReader) Read([]byte) (int, error) { return 0, r.err }
 
-// Erros de E/S não podem aparecer como senha incorreta.
+// TestIOErrorsNotMaskedAsWrongPassphrase é uma regressão do item 2.1.
+// Antes, erro de disco ou de leitura aparecia como "senha incorreta".
+// Agora o erro real deve chegar a quem chamou, e não pode virar ErrDecrypt.
+// O teste cobre os dois casos: falha ao gravar e falha ao ler.
 func TestIOErrorsNotMaskedAsWrongPassphrase(t *testing.T) {
 	fastParams(t, 10, 20)
 	enc, err := agecrypt.EncryptBytes([]byte("conteudo"), pw(t, testPass))

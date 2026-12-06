@@ -12,8 +12,25 @@ import (
 	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
+// appVersion é a versão do app. Vai para o Qt e para a tela (rodapé).
 const appVersion = "0.1.0-dev"
 
+// main sobe o app. A ordem dos passos importa:
+//
+//  1. Endurece o processo antes de qualquer senha existir. Se falhar,
+//     o app sai com código 1. Não roda sem essa proteção.
+//  2. Cria a aplicação Qt e o motor QML.
+//  3. Cria a ponte (bridge) e expõe os dados para o QML.
+//  4. Carrega Main.qml. Se nenhum objeto raiz nascer, sai com erro.
+//     Sem essa checagem, o loop do Qt rodaria sem nenhuma janela.
+//  5. Entra no loop de eventos do Qt, que fica aberto até fechar a janela.
+//
+// Por que não usar SetContextProperty direto para os textos? O miqt só aceita
+// QObject nele. Por isso os textos vão por SetContextProperty2, dentro de QVariant.
+//
+// Limite: os.Exit não executa defer. Então o br.Close() só roda quando main
+// termina normalmente. No caminho de erro do passo 4, ainda não há senha
+// pendente, porque o QML não chegou a carregar.
 func main() {
 	// Antes de qualquer senha ser digitada: sem core dumps e sem leitura da
 	// memória do processo por outros processos (ver secmem.Harden).
@@ -43,8 +60,20 @@ func main() {
 	qt.QApplication_Exec()
 }
 
-// qmlPath procura Main.qml ao lado do executável e, se não existir,
-// no diretório atual (útil com `go run` a partir de gui/).
+// qmlPath devolve o caminho de Main.qml.
+//
+// Ordem de busca:
+//  1. Ao lado do executável. É o caso da distribuição: o binário e o
+//     Main.qml ficam juntos.
+//  2. Caminho relativo cmd/agegui/Main.qml. Serve para `go run` a partir de gui/.
+//
+// Limite: o caminho relativo só funciona se o diretório atual for gui/. Em
+// outro diretório, a janela não carrega, e a checagem de RootObjects em main
+// encerra o app com erro.
+//
+// Alternativa não usada: go:embed. Ele embutiria o QML no próprio binário e
+// dispensaria o arquivo ao lado. Fica como possível melhoria. Não foi feito
+// ainda.
 func qmlPath() string {
 	if exe, err := os.Executable(); err == nil {
 		p := filepath.Join(filepath.Dir(exe), "Main.qml")

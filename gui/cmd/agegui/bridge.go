@@ -19,6 +19,10 @@ import (
 
 // Chaves do QQmlPropertyMap "bridge", usadas pelo QML e pelo Go.
 //
+// Quem escreve o quê:
+//   - QML escreve: src, dst, overwrite, armored, pass e op.
+//   - Go escreve: busy, state e message.
+//
 // A senha vem numa única escrita de "pass". O Go a guarda em memória protegida e
 // limpa a chave logo em seguida. Depois disso, o QML escreve "op" para começar.
 const (
@@ -33,12 +37,29 @@ const (
 	keyMessage   = "message"
 )
 
+// bridge liga a tela QML ao código Go.
+//
+// Por que QQmlPropertyMap? O miqt não expõe métodos Go que o QML possa chamar
+// (o equivalente ao Q_INVOKABLE do Qt). Alternativas consideradas:
+//   - Shim em C++: rejeitado, porque complica o build.
+//   - Sinais diretos: não atendem do jeito necessário.
+//
+// O mapa é o canal mais simples. O QML escreve uma chave e o Go reage em
+// OnValueChanged.
+//
+// Campos:
+//   - props: o mapa que o QML enxerga como "bridge".
+//   - pending: a senha recebida, esperando a escrita de "op". Fica em memória
+//     protegida (secmem) e é usada uma única vez.
 type bridge struct {
 	props   *qml.QQmlPropertyMap
 	pending *secmem.Buffer // senha recebida do QML, aguardando "op"
 }
 
 // newBridge cria a ponte e publica o estado inicial.
+//
+// Define overwrite e armored como false, para que as chaves existam desde o
+// começo. Liga onValueChanged: a partir daqui, cada escrita do QML chega ao Go.
 func newBridge() *bridge {
 	b := &bridge{props: qml.NewQQmlPropertyMap()}
 	b.setStatus(false, "idle", "")
@@ -49,6 +70,8 @@ func newBridge() *bridge {
 }
 
 // Close destrói a senha pendente, se houver.
+//
+// Chamado por main ao sair. Ver a nota sobre os.Exit em main.
 func (b *bridge) Close() {
 	if b.pending != nil {
 		b.pending.Destroy()
@@ -56,6 +79,9 @@ func (b *bridge) Close() {
 	}
 }
 
+// setStatus publica o estado para o QML (busy, state e message).
+//
+// Só pode rodar na thread principal do Qt, porque mexe em objetos Qt.
 func (b *bridge) setStatus(busy bool, state, message string) {
 	b.props.Insert(keyBusy, qt.NewQVariant8(busy))
 	b.props.Insert(keyState, qt.NewQVariant14(state))
@@ -63,6 +89,9 @@ func (b *bridge) setStatus(busy bool, state, message string) {
 }
 
 // onValueChanged roda na thread principal do Qt, sempre que o QML escreve uma chave.
+//
+// Só duas chaves importam para o Go: "pass" e "op". As outras o Go lê na hora
+// de rodar a operação.
 func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
 	switch key {
 	case keyPass:
@@ -81,7 +110,18 @@ func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
 	}
 }
 
-// receivePassphrase move a senha para memória travada e limpa a chave do mapa.
+// receivePassphrase move a senha para memória protegida e limpa a chave "pass".
+//
+// A chave é limpa primeiro, antes de qualquer outra coisa. Assim a cópia do
+// mapa some mesmo se a proteção falhar.
+//
+// Se a proteção falhar, a senha nova é descartada e o estado vira erro. Uma
+// senha pendente antiga, se houver, continua guardada. Se der certo, a senha
+// pendente antiga é destruída antes de guardar a nova.
+//
+// Limite: a string s e o []byte(s) temporários não são zerados. O coletor de
+// lixo do Go pode deixá-los na memória por algum tempo. Essa é uma cópia que o
+// Go não controla. A única cópia que o Go controla é a do secmem.
 func (b *bridge) receivePassphrase(s string) {
 	// Limpa a cópia do QML/mapa antes de qualquer outra coisa.
 	b.props.Insert(keyPass, qt.NewQVariant14(""))
@@ -96,6 +136,27 @@ func (b *bridge) receivePassphrase(s string) {
 	b.pending = buf
 }
 
+// startOperation começa a criptografia ou a descriptografia pedida pelo QML.
+//
+// Passos:
+//  1. Pega a senha pendente e a tira de b.pending. Assim ela serve para uma só operação.
+//  2. Valida a senha, a operação e os caminhos. Em erro, destrói a senha.
+//  3. Lê os caminhos e as opções na thread principal, onde o Qt pode ser lido.
+//  4. Marca o estado como "working" e roda o trabalho numa goroutine.
+//  5. A goroutine faz o trabalho, destrói a senha e volta à thread principal
+//     (mainthread.Wait) para atualizar o estado.
+//
+// Por que goroutine? A operação pode demorar. Rodar na thread do Qt travaria
+// a janela. Por que mainthread.Wait? Objetos Qt só podem ser mexidos na thread
+// principal.
+//
+// A senha é destruída no fim da goroutine, com sucesso ou com erro.
+//
+// Limite: o Go não checa se já existe uma operação em andamento. A checagem de
+// "ocupado" existe só no QML. No Go ela ainda não existe (item 2.3 da revisão,
+// pendente). Na prática, uma segunda operação sem senha nova falha com
+// "Digite a senha". Mas se chegar uma senha nova durante outra operação, nada
+// no Go impede que as duas rodem ao mesmo tempo.
 func (b *bridge) startOperation(op string) {
 	pass := b.pending
 	b.pending = nil
@@ -153,6 +214,10 @@ func (b *bridge) startOperation(op string) {
 }
 
 // pathMessage escolhe a mensagem para um caminho inválido ou ausente.
+//
+// Se a conversão da URL falhou (err != nil), a mensagem diz que só há suporte a
+// arquivos locais. Se a conversão deu certo, mas o caminho veio vazio, a
+// mensagem pede para escolher o arquivo.
 func pathMessage(err error, vazio string) string {
 	if err != nil {
 		return "Apenas arquivos locais são suportados."
@@ -160,7 +225,18 @@ func pathMessage(err error, vazio string) string {
 	return vazio
 }
 
-// describe traduz erros para mensagens da UI sem vazar senha nem conteúdo.
+// describe traduz o erro em uma mensagem curta para a tela.
+//
+// Regras:
+//   - Mensagens em português. Sem caminhos e sem conteúdo do arquivo.
+//   - errors.Is, porque o erro pode vir embrulhado (wrapped) por outra camada.
+//   - Senha curta, vazia ou longa usa err.Error(). Esse texto vem de agecrypt e
+//     precisa ser seguro, sem a senha.
+//   - Senha errada e arquivo inválido usam a mesma mensagem. Ela cobre os dois casos.
+//   - Erro não listado cai em "A operação falhou.". Isso esconde a causa real.
+//
+// Alternativa rejeitada: mostrar o erro bruto. Ele pode vazar detalhes do
+// sistema de arquivos ou do conteúdo.
 func describe(err error) string {
 	switch {
 	case errors.Is(err, service.ErrExists):

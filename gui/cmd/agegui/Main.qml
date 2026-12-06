@@ -4,6 +4,11 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 
+// Kirigami em vez de QtQuick Controls puro, por dois motivos:
+//   - aparência do KDE;
+//   - Kirigami.PasswordField já tem botão de mostrar senha e dicas para
+//     teclado (sem sugestão de texto, sem maiúscula automática).
+// Alternativa: QtQuick Controls puro. Isso exigiria configurar tudo isso à mão.
 Kirigami.ApplicationWindow {
     id: window
     width: 720
@@ -11,25 +16,38 @@ Kirigami.ApplicationWindow {
     visible: true
     title: appName
 
-    // Estado vindo do Go (QQmlPropertyMap "bridge").
+    // Estado vindo do Go (mapa "bridge"). Se a chave ainda não existir, usa o padrão.
+    // "busy" é só leitura aqui: quem muda esse valor é o Go.
     readonly property bool busy: bridge.busy === true
     readonly property string opState: bridge.state ? String(bridge.state) : "idle"
     readonly property string message: bridge.message ? String(bridge.message) : ""
 
-    // Estado local da tela (não contém senha).
+    // Estado local da tela. Nada aqui é senha.
     property string mode: "encrypt" // "encrypt" ou "decrypt"
     property bool srcSet: false
     property bool dstSet: false
     property string srcName: ""
     property string dstName: ""
+    // Erro de formulário, detectado aqui antes de chamar o Go.
+    // Tem prioridade sobre a mensagem que vem do Go.
     property string formError: ""
 
+    // Só para mostrar o nome do arquivo. O caminho completo vai ao Go por bridge.src e bridge.dst.
     function baseName(u) {
         return decodeURIComponent(String(u)).split("/").pop();
     }
 
     // Lê a senha UMA vez, entrega ao Go e limpa os campos na mesma função.
     // O Go move a senha para memória travada e limpa a chave "pass" do mapa.
+    //
+    // Limite: o QML e o Qt guardam cópias da senha que não podemos zerar.
+    // Elas estão descritas em SECURITY.md.
+    //
+    // Ordem das checagens: ocupado, origem e destino, senha vazia e confirmação.
+    // Se uma falhar, a função para antes de entregar a senha. Erro de validação
+    // não limpa os campos de senha.
+    // A confirmação só é pedida ao criptografar. Erro de digitação ao criptografar
+    // é irrecuperável, porque a senha é a única chave. Ao descriptografar, basta a senha.
     function run() {
         formError = "";
         if (busy) return;
@@ -43,9 +61,11 @@ Kirigami.ApplicationWindow {
         }
         if (mode === "encrypt" && passField.text !== confirmField.text) {
             formError = "As senhas não coincidem.";
+            // Em divergência, limpa só a confirmação para o usuário repetir.
             confirmField.clear();
             return;
         }
+        // Entrega a senha ao Go e limpa os campos logo depois.
         bridge.pass = passField.text;
         passField.clear();
         confirmField.clear();
@@ -54,6 +74,7 @@ Kirigami.ApplicationWindow {
         bridge.op = mode;
     }
 
+    // Os diálogos só guardam o caminho escolhido. A validação de verdade fica no Go.
     FileDialog {
         id: srcDialog
         title: "Escolha o arquivo de origem"
@@ -93,6 +114,7 @@ Kirigami.ApplicationWindow {
                 wrapMode: Text.WordWrap
             }
 
+            // Escolha entre criptografar e descriptografar. Um botão de ação só, cujo texto muda.
             ButtonGroup { id: modeGroup }
 
             RowLayout {
@@ -114,6 +136,7 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // Enquanto o Go trabalha (busy), os controles abaixo ficam desligados.
             GridLayout {
                 Layout.fillWidth: true
                 columns: 2
@@ -151,6 +174,7 @@ Kirigami.ApplicationWindow {
                 onToggled: bridge.overwrite = checked
             }
 
+            // Só aparece ao criptografar.
             CheckBox {
                 text: "Saída em armadura ASCII (ao criptografar)"
                 enabled: !window.busy
@@ -158,6 +182,7 @@ Kirigami.ApplicationWindow {
                 onToggled: bridge.armored = checked
             }
 
+            // Enter: ao criptografar, vai para a confirmação. Ao descriptografar, envia direto.
             Kirigami.PasswordField {
                 id: passField
                 Layout.fillWidth: true
@@ -169,6 +194,7 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // Só existe ao criptografar. Enter envia.
             Kirigami.PasswordField {
                 id: confirmField
                 Layout.fillWidth: true
@@ -178,6 +204,8 @@ Kirigami.ApplicationWindow {
                 onAccepted: window.run()
             }
 
+            // O botão só fica ativo com origem e destino escolhidos.
+            // A senha e a confirmação são checadas em run().
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
@@ -196,6 +224,8 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // Mostra o erro do formulário, se houver. Senão, mostra a mensagem do Go.
+            // A cor segue o estado: vermelho para erro, verde para sucesso.
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap

@@ -6,6 +6,9 @@ import (
 	"testing"
 )
 
+// TestToPath confere a conversão de texto para caminho local.
+// Aceita caminho puro, file:// com ou sem host "localhost", e espaço codificado como %20.
+// Texto vazio devolve "" sem erro.
 func TestToPath(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -28,6 +31,9 @@ func TestToPath(t *testing.T) {
 	}
 }
 
+// TestRejectsNonLocal confere que URLs que não são arquivo local dão ErrNotLocal.
+// Exemplos: smb (compartilhamento de rede), sftp (servidor remoto), file com outro host
+// e http. Assim um endereço remoto não é tratado como arquivo do disco.
 func TestRejectsNonLocal(t *testing.T) {
 	for _, in := range []string{
 		"smb://servidor/compartilhado/a.txt",

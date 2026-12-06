@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// TestNewIsLockedAndZeroed confere um buffer novo: ele deve estar travado (mlock)
+// e com todos os bytes em zero. O travamento impede que a memória vá para a swap, em disco.
 func TestNewIsLockedAndZeroed(t *testing.T) {
 	b, err := secmem.New(100)
 	if err != nil {
@@ -32,6 +34,9 @@ func TestNewIsLockedAndZeroed(t *testing.T) {
 	}
 }
 
+// TestWipeAndDestroy confere que Wipe zera o conteúdo e que Destroy invalida o buffer.
+// Depois de Destroy, Bytes() devolve nil e o buffer deixa de estar travado.
+// Chamar Destroy duas vezes não pode causar erro.
 func TestWipeAndDestroy(t *testing.T) {
 	b, err := secmem.New(64)
 	if err != nil {
@@ -53,6 +58,8 @@ func TestWipeAndDestroy(t *testing.T) {
 	b.Destroy() // segunda chamada deve ser segura
 }
 
+// TestFromBytesZeroesSource confere que FromBytes copia a senha para o buffer seguro
+// e zera o slice de origem. Assim não sobra cópia da senha fora do buffer.
 func TestFromBytesZeroesSource(t *testing.T) {
 	src := []byte("senha-que-sera-movida")
 	b, err := secmem.FromBytes(src)
@@ -71,6 +78,7 @@ func TestFromBytesZeroesSource(t *testing.T) {
 	}
 }
 
+// TestInvalidSize confere que tamanho zero ou negativo é recusado com ErrSize.
 func TestInvalidSize(t *testing.T) {
 	if _, err := secmem.New(0); !errors.Is(err, secmem.ErrSize) {
 		t.Fatalf("secmem.New(0): got %v, want secmem.ErrSize", err)
@@ -80,6 +88,8 @@ func TestInvalidSize(t *testing.T) {
 	}
 }
 
+// TestHardenDisablesCoreDumps confere que Harden zera o limite de core dump (RLIMIT_CORE).
+// Um core dump gravaria a memória do processo, e a senha poderia estar nela.
 func TestHardenDisablesCoreDumps(t *testing.T) {
 	if err := secmem.Harden(); err != nil {
 		t.Fatalf("secmem.Harden: %v", err)
@@ -93,6 +103,9 @@ func TestHardenDisablesCoreDumps(t *testing.T) {
 	}
 }
 
+// TestWipeSliceClearsBeyondLen confere WipeSlice em um slice aparado.
+// Ao aparar um slice (b = b[:2]), os bytes antigos continuam no array.
+// WipeSlice deve zerar até cap, e não só até len. Senão a senha sobra na memória.
 func TestWipeSliceClearsBeyondLen(t *testing.T) {
 	b := make([]byte, 4, 16)
 	copy(b[:16], bytes.Repeat([]byte{0x7F}, 16))
@@ -106,6 +119,8 @@ func TestWipeSliceClearsBeyondLen(t *testing.T) {
 	}
 }
 
+// TestFreezeAllowsReadAndWipe confere o buffer depois de FromBytes, que o deixa
+// somente leitura. Ler deve funcionar. Wipe deve voltar a permitir escrita e zerar.
 func TestFreezeAllowsReadAndWipe(t *testing.T) {
 	b, err := secmem.FromBytes([]byte("senha-congelada-123"))
 	if err != nil {
@@ -123,6 +138,7 @@ func TestFreezeAllowsReadAndWipe(t *testing.T) {
 	b.Destroy()
 }
 
+// TestHugeSizeRejected confere que um tamanho absurdo (math.MaxInt) é recusado com ErrSize.
 func TestHugeSizeRejected(t *testing.T) {
 	if _, err := secmem.New(math.MaxInt); !errors.Is(err, secmem.ErrSize) {
 		t.Fatalf("secmem.New(MaxInt): got %v, want secmem.ErrSize", err)
