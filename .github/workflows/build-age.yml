@@ -1,0 +1,35 @@
+name: Build age
+
+on:
+  push:
+    branches: [main, import-age-source]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: age
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: age/go.mod
+          cache-dependency-path: age/go.sum
+
+      - name: Build
+        run: go build -v ./cmd/...
+
+      - name: Test
+        run: go test ./...
