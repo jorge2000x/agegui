@@ -29,28 +29,28 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | `mlock`: senha não vai para o swap; falha fechada se não conseguir | `secmem.New` (`ErrNotLocked`) |
 | Páginas de guarda (PROT_NONE) antes e depois do buffer | `secmem.New` |
 | Zeragem antes de liberar (`clear`), inclusive padding da página | `secmem.Buffer.Destroy` |
-| Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `secmem.FromBytes`, `bridge.go` (`startOperation`) |
+| Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `secmem.FromBytes`, `cmd/agegui/bridge.go` (`startOperation`) |
 | Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
 | Sem core dumps (`RLIMIT_CORE = 0`) | `secmem.Harden` |
 | Páginas do segredo excluídas de core dumps, inclusive via pipe (`MADV_DONTDUMP`) | `secmem_linux.go` |
 | Processos filhos recebem páginas zeradas após fork (`MADV_WIPEONFORK`) | `secmem_linux.go` |
 | Processo não legível por ptrace/`/proc` de outros processos (`PR_SET_DUMPABLE = 0`) | `secmem_linux.go` |
 | Páginas travadas zeradas pelo kernel ao término do processo (`MADV_ZERO_WIRED_PAGES`) | `secmem_darwin.go` |
-| Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
+| Harden chamado no início da GUI, antes de qualquer senha | `cmd/agegui/main.go` |
 | Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
-| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `Main.qml` (`run`), `bridge.go` (`receivePassphrase`) |
-| Senha guardada em memória travada (`secmem`) enquanto aguarda a operação, depois destruída | `bridge.go` (`pending`, `startOperation`) |
-| Senha de confirmação comparada no QML; nunca exibida nem registrada | `Main.qml` |
+| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `cmd/agegui/Main.qml` (`run`), `cmd/agegui/bridge.go` (`receivePassphrase`) |
+| Senha guardada em memória travada (`secmem`) enquanto aguarda a operação, depois destruída | `cmd/agegui/bridge.go` (`pending`, `startOperation`) |
+| Senha de confirmação comparada no QML; nunca exibida nem registrada | `cmd/agegui/Main.qml` |
 | Campo com `echoMode` de senha, sem sugestão de texto nem autocorreção | `Kirigami.PasswordField` |
 | Arquivo de saída escrito em temporário no mesmo diretório e renomeado (sem saída parcial) | `internal/service` |
 | Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
-| Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `bridge.go` |
-| Senha lida do QML uma única vez (uma cópia Go, não duas) | `bridge.go` (`onValueChanged`) |
+| Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `cmd/agegui/bridge.go` |
+| Senha lida do QML uma única vez (uma cópia Go, não duas) | `cmd/agegui/bridge.go` (`onValueChanged`) |
 | Falha ao reabrir páginas para escrita não derruba o processo: o zeramento é pulado e a região é liberada | `secmem.Destroy`, `secmem.Wipe` (devolve erro) |
 | Rede de segurança: buffer coletado sem `Destroy` é liberado pelo GC | `secmem.New` (finalizer) |
 | Erros de disco ou leitura não aparecem como "senha incorreta" | `agecrypt.decryptFailure` |
 | Só arquivos locais são aceitos; URLs remotas ou com host são recusadas | `internal/fileurl` |
-| Aplicativo encerra com erro se a interface QML não carregar | `main.go` |
+| Aplicativo encerra com erro se a interface QML não carregar | `cmd/agegui/main.go` |
 
 ## Limitações (o que não é garantido)
 

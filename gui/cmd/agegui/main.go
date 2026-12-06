@@ -52,5 +52,5 @@ func qmlPath() string {
 			return p
 		}
 	}
-	return "Main.qml"
+	return filepath.Join("cmd", "agegui", "Main.qml") // go run ./cmd/agegui a partir de gui/
 }

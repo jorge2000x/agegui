@@ -41,14 +41,17 @@ jobs:
         run: go test ./...
 
       - name: Build
-        run: go build -v -o agegui .
+        run: |
+          mkdir -p dist
+          go build -v -o dist/agegui ./cmd/agegui
+          cp cmd/agegui/Main.qml dist/
 
       - name: Smoke test da interface (offscreen)
         # A GUI deve continuar rodando até o timeout (código 124). Qualquer erro de
         # QML, como módulo ausente ou tipo desconhecido, falha o job.
         run: |
           set +e
-          QT_QPA_PLATFORM=offscreen timeout 15 ./agegui > smoke.log 2>&1
+          QT_QPA_PLATFORM=offscreen timeout 15 ./dist/agegui > smoke.log 2>&1
           code=$?
           cat smoke.log
           if grep -qiE "error|not installed|is not a type|unable to" smoke.log; then
@@ -65,5 +68,4 @@ jobs:
         with:
           name: agegui-linux
           path: |
-            gui/agegui
-            gui/Main.qml
+            gui/dist/

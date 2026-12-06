@@ -19,16 +19,19 @@ Veja a documentação do miqt para outras distribuições.
 
 ```sh
 cd gui
-go run .
+go run ./cmd/agegui
 ```
 
 A primeira compilação do miqt demora bastante (vários minutos); as seguintes são rápidas.
 
 ## Estrutura
 
-- `main.go`: cria a aplicação Qt, expõe valores ao QML e carrega `Main.qml`.
-- `version.go`: helpers de versão.
-- `Main.qml`: janela principal.
+- `cmd/agegui/main.go`: cria a aplicação Qt, expõe valores ao QML e carrega `Main.qml`.
+- `cmd/agegui/bridge.go`: ponte entre a tela (QML) e o Go.
+- `cmd/agegui/version.go`: helpers de versão.
+- `cmd/agegui/Main.qml`: janela principal.
+- `internal/`: pacotes de criptografia, memória protegida e arquivos.
+- `tests/`: todos os testes.
 - `internal/agecrypt/`: camada fina sobre `filippo.io/age` (criptografia por senha em armadura ASCII), com testes.
 
 ## Testes
