@@ -5,6 +5,7 @@ package secmem
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -88,5 +89,41 @@ func TestHardenDisablesCoreDumps(t *testing.T) {
 	}
 	if rl.Cur != 0 {
 		t.Fatalf("RLIMIT_CORE = %d, want 0", rl.Cur)
+	}
+}
+
+func TestWipeSliceClearsBeyondLen(t *testing.T) {
+	b := make([]byte, 4, 16)
+	copy(b[:16], bytes.Repeat([]byte{0x7F}, 16))
+	b = b[:2] // simula aparar a senha
+	WipeSlice(b)
+	full := b[:cap(b)]
+	for i, v := range full {
+		if v != 0 {
+			t.Fatalf("byte %d além de len não foi zerado", i)
+		}
+	}
+}
+
+func TestFreezeAllowsReadAndWipe(t *testing.T) {
+	b, err := FromBytes([]byte("senha-congelada-123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b.Bytes()) != "senha-congelada-123" {
+		t.Fatal("leitura após Freeze falhou")
+	}
+	b.Wipe() // deve restaurar escrita e zerar
+	for _, v := range b.Bytes() {
+		if v != 0 {
+			t.Fatal("Wipe após Freeze não zerou")
+		}
+	}
+	b.Destroy()
+}
+
+func TestHugeSizeRejected(t *testing.T) {
+	if _, err := New(math.MaxInt); !errors.Is(err, ErrSize) {
+		t.Fatalf("New(MaxInt): got %v, want ErrSize", err)
 	}
 }

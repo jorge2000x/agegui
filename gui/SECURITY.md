@@ -32,6 +32,10 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | Senha de entrada zerada pelo pacote, também em caso de erro | `takePassphrase`, `secmem.FromBytes` |
 | Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
 | Sem core dumps (`RLIMIT_CORE = 0`) | `secmem.Harden` |
+| Páginas do segredo excluídas de core dumps, inclusive via pipe (`MADV_DONTDUMP`) | `secmem_linux.go` |
+| Processos filhos recebem páginas zeradas após fork (`MADV_WIPEONFORK`) | `secmem_linux.go` |
+| Processo não legível por ptrace/`/proc` de outros processos (`PR_SET_DUMPABLE = 0`) | `secmem_linux.go` |
+| Páginas travadas zeradas pelo kernel ao término do processo (`MADV_ZERO_WIRED_PAGES`) | `secmem_darwin.go` |
 | Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
 | Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
 
@@ -48,12 +52,9 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
    de swap/hibernação), não do programa.
 5. **Texto claro de arquivos grandes não é travado**: só a senha vai para memória
    travada. Um arquivo maior que o limite de `RLIMIT_MEMLOCK` não caberia.
-6. **Windows não é suportado**: `secmem` só compila em Unix (Linux e macOS), e
-   `agecrypt` depende dele.
-7. **Root** lê a memória de qualquer processo. Além disso, `Harden` não impede que
-   outros processos do mesmo usuário leiam a memória via ptrace/`/proc`: a proteção
-   `PR_SET_DUMPABLE = 0` (Linux) foi removida ao juntar o pacote num único arquivo,
-   pois ela não existe no macOS.
+6. **Windows não é suportado**: `secmem` só compila em Unix, e `agecrypt` depende dele.
+7. **Root** lê a memória de qualquer processo. No macOS não há equivalente seguro
+   a `PR_SET_DUMPABLE`: `PT_DENY_ATTACH` impediria depuração legítima.
 8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz `secmem.New`
    falhar. Verifique com `ulimit -l`; o padrão de 8 MiB basta para senhas.
 
@@ -61,8 +62,10 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 
 - `secmem`: travamento (`Locked`), zeragem (`Wipe`, `Destroy`), cópia com zeragem
   da origem (`FromBytes`), tamanhos inválidos, desativação de core dumps.
-  O código-fonte está em `internal/secmem/secmem.go` (arquivo único, Unix).
+  Código comum em `internal/secmem/secmem.go`; proteções por sistema em
+  `secmem_linux.go` e `secmem_darwin.go`.
 - `agecrypt`: senha zerada após sucesso e após erro; demais testes de
   criptografia listados em `agecrypt_test.go`.
+- `secmem_linux_test.go`: `PR_GET_DUMPABLE` = 0 após `Harden`.
 - Não há teste automatizado das páginas de guarda (exigiria provocar uma falha
   de segmentação num processo filho).

@@ -1,28 +1,22 @@
 //go:build unix
 
 // Package secmem guarda segredos (senhas) fora do heap do Go, em páginas de
-// memória travadas na RAM, com páginas de guarda e zeragem explícita.
+// memória travadas na RAM, com páginas de guarda, imutabilidade após a cópia
+// e zeragem explícita de todo o backing array.
 //
-// Motivação, resumida das práticas recomendadas:
-//   - memória alocada pelo Go pode ser copiada pelo runtime e nunca é zerada
-//     pelo GC; aqui a memória vem direto do kernel (mmap) e só é liberada
-//     depois de zerada;
-//   - mlock impede que as páginas sejam jogadas no swap;
-//   - páginas de guarda (PROT_NONE) geram falha imediata em estouro de buffer;
-//   - o chamador deve destruir o buffer assim que terminar de usá-lo.
-//
-// Plataformas: Unix (Linux e macOS). Em outras plataformas o pacote não compila;
-// agecrypt depende dele e, portanto, também só compila em Unix.
+// Plataformas: Unix. O código comum fica aqui; as proteções específicas de
+// cada sistema ficam em secmem_linux.go e secmem_darwin.go.
 //
 // Limitações: o pacote não consegue apagar cópias feitas por outras bibliotecas
 // (ex.: a senha copiada internamente pelo age). Ver SECURITY.md.
-
 package secmem
 
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -32,7 +26,7 @@ var (
 	// A alocação é recusada: falha fechada, em vez de guardar segredo no swap.
 	ErrNotLocked = errors.New("secmem: não foi possível travar a memória (mlock); verifique RLIMIT_MEMLOCK (ulimit -l)")
 
-	// ErrSize indica tamanho inválido.
+	// ErrSize indica tamanho inválido ou excessivo.
 	ErrSize = errors.New("secmem: tamanho inválido")
 )
 
@@ -42,17 +36,19 @@ type Buffer struct {
 	mapping []byte // região inteira mapeada (inclui páginas de guarda)
 	data    []byte // fatia utilizável, dentro da região travada
 	locked  bool
+	frozen  bool // true quando as páginas estão em PROT_READ
 }
 
 // New aloca size bytes em páginas travadas (mlock), cercadas por páginas de guarda.
 func New(size int) (*Buffer, error) {
-	if size <= 0 {
+	page := os.Getpagesize()
+	if size <= 0 || page <= 0 || size > math.MaxInt-3*page {
 		return nil, ErrSize
 	}
-	page := os.Getpagesize()
-	dataLen := (size + page - 1) / page * page
 
+	dataLen := ((size + page - 1) / page) * page
 	total := dataLen + 2*page
+
 	mapping, err := unix.Mmap(-1, 0, total, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
 	if err != nil {
 		return nil, fmt.Errorf("secmem: mmap: %w", err)
@@ -73,6 +69,11 @@ func New(size int) (*Buffer, error) {
 		_ = unix.Munmap(mapping)
 		return nil, fmt.Errorf("%w: %v", ErrNotLocked, err)
 	}
+	if err := protectPages(data); err != nil {
+		_ = unix.Munlock(data)
+		_ = unix.Munmap(mapping)
+		return nil, err
+	}
 
 	return &Buffer{
 		mapping: mapping,
@@ -81,17 +82,36 @@ func New(size int) (*Buffer, error) {
 	}, nil
 }
 
-// FromBytes copia src para um novo Buffer travado e ZERA src, para que o
-// chamador não deixe uma cópia do segredo para trás.
+// FromBytes copia src para um novo Buffer travado, torna o buffer somente leitura
+// (PROT_READ) e zera TODO o backing array de src (até cap(src)), mesmo em erro.
 func FromBytes(src []byte) (*Buffer, error) {
+	defer WipeSlice(src)
+
 	b, err := New(len(src))
 	if err != nil {
-		clear(src)
 		return nil, err
 	}
 	copy(b.data, src)
-	clear(src)
+	if err := b.Freeze(); err != nil {
+		b.Destroy()
+		return nil, err
+	}
 	return b, nil
+}
+
+// Freeze torna as páginas do segredo somente leitura (PROT_READ), impedindo
+// escrita acidental. Wipe e Destroy restauram a escrita quando necessário.
+func (b *Buffer) Freeze() error {
+	if b == nil || b.mapping == nil {
+		return nil
+	}
+	page := os.Getpagesize()
+	region := b.mapping[page : len(b.mapping)-page]
+	if err := unix.Mprotect(region, unix.PROT_READ); err != nil {
+		return fmt.Errorf("secmem: mprotect(PROT_READ): %w", err)
+	}
+	b.frozen = true
+	return nil
 }
 
 // Bytes devolve a fatia do segredo. Fica inválida após Destroy.
@@ -112,9 +132,12 @@ func (b *Buffer) Len() int {
 
 // Wipe zera o conteúdo sem liberar a memória.
 func (b *Buffer) Wipe() {
-	if b != nil {
-		clear(b.data)
+	if b == nil || b.mapping == nil {
+		return
 	}
+	b.unfreeze()
+	clear(b.data)
+	runtime.KeepAlive(b.data)
 }
 
 // Destroy zera, destrava e libera a memória. Chamadas repetidas são seguras.
@@ -124,7 +147,9 @@ func (b *Buffer) Destroy() {
 	}
 	page := os.Getpagesize()
 	region := b.mapping[page : len(b.mapping)-page] // inclui o padding da última página
+	b.unfreeze()
 	clear(region)
+	runtime.KeepAlive(region)
 	if b.locked {
 		_ = unix.Munlock(region)
 	}
@@ -134,18 +159,41 @@ func (b *Buffer) Destroy() {
 	b.locked = false
 }
 
+// unfreeze restaura a escrita nas páginas, se estavam em PROT_READ.
+func (b *Buffer) unfreeze() {
+	if !b.frozen {
+		return
+	}
+	page := os.Getpagesize()
+	region := b.mapping[page : len(b.mapping)-page]
+	if err := unix.Mprotect(region, unix.PROT_READ|unix.PROT_WRITE); err == nil {
+		b.frozen = false
+	}
+}
+
 // Locked informa se a memória está travada (mlock) e fora do swap.
 func (b *Buffer) Locked() bool {
 	return b != nil && b.locked
 }
 
-// Harden reduz a exposição do processo: desativa core dumps (RLIMIT_CORE = 0).
-// Deve ser chamado cedo, no início do programa. Não impede que outros processos
-// do mesmo usuário leiam a memória via ptrace, nem que root leia qualquer
-// memória. Ver SECURITY.md.
+// WipeSlice zera todo o backing array acessível de b (de 0 até cap(b)).
+// Use em vez de clear(b) quando o slice pode ter sido aparado (b = b[:n]).
+func WipeSlice(b []byte) {
+	if cap(b) == 0 {
+		return
+	}
+	full := b[:cap(b)]
+	clear(full)
+	runtime.KeepAlive(full)
+}
+
+// Harden reduz a exposição do processo: desativa core dumps (RLIMIT_CORE = 0)
+// e aplica as proteções do sistema operacional (ver secmem_linux.go e
+// secmem_darwin.go). Deve ser chamado no início de main(). Não impede que root
+// leia qualquer memória.
 func Harden() error {
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
 		return fmt.Errorf("secmem: desativando core dumps: %w", err)
 	}
-	return nil
+	return hardenOS()
 }

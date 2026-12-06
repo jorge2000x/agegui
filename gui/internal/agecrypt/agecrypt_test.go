@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"filippo.io/age/armor"
 )
 
 const testPass = "senha-de-teste-longa"
@@ -25,7 +27,7 @@ func TestRoundTripArmored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncryptBytes: %v", err)
 	}
-	if !bytes.HasPrefix(enc, []byte(armorHeader)) {
+	if !bytes.HasPrefix(enc, []byte(armor.Header)) {
 		t.Fatalf("saída sem armadura age: %q", enc[:min(len(enc), 40)])
 	}
 
@@ -46,7 +48,7 @@ func TestRoundTripBinaryStream(t *testing.T) {
 	if err := EncryptStream(&enc, bytes.NewReader(msg), []byte(testPass), false); err != nil {
 		t.Fatalf("EncryptStream: %v", err)
 	}
-	if bytes.HasPrefix(enc.Bytes(), []byte(armorHeader)) {
+	if bytes.HasPrefix(enc.Bytes(), []byte(armor.Header)) {
 		t.Fatal("saída binária não deveria estar em armadura")
 	}
 
@@ -205,4 +207,32 @@ func allZero(b []byte) bool {
 		}
 	}
 	return true
+}
+
+func TestArmoredWithLeadingWhitespace(t *testing.T) {
+	fastParams(t, 10, 20)
+	enc, err := EncryptBytes([]byte("colado com espaços"), []byte(testPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := append([]byte("\n   \t\n\r\n"), enc...) // linhas só de espaço, como o age aceita
+	dec, err := DecryptBytes(padded, []byte(testPass))
+	if err != nil {
+		t.Fatalf("armadura com espaços iniciais: %v", err)
+	}
+	if string(dec) != "colado com espaços" {
+		t.Fatalf("got %q", dec)
+	}
+}
+
+func TestBlankAndLongPassphraseRejected(t *testing.T) {
+	fastParams(t, 10, 20)
+	blank := []byte("            ") // 12 espaços
+	if _, err := EncryptBytes([]byte("x"), blank); !errors.Is(err, ErrBlankPassphrase) {
+		t.Fatalf("senha só de espaços: got %v", err)
+	}
+	long := bytes.Repeat([]byte("a"), MaxPassphraseLength+1)
+	if _, err := EncryptBytes([]byte("x"), long); !errors.Is(err, ErrPassphraseTooLong) {
+		t.Fatalf("senha longa: got %v", err)
+	}
 }
