@@ -1,66 +1,65 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
-ApplicationWindow {
+Kirigami.ApplicationWindow {
     id: window
     width: 720
     height: 480
     visible: true
     title: appName
 
-    header: ToolBar {
-        RowLayout {
-            anchors.fill: parent
-            Label {
-                text: appName
-                font.bold: true
-                Layout.leftMargin: 12
+    pageStack.initialPage: Kirigami.Page {
+        title: appName
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, 420)
+            spacing: Kirigami.Units.largeSpacing
+
+            Kirigami.Heading {
+                Layout.alignment: Qt.AlignHCenter
+                level: 2
+                text: "Estrutura inicial do agegui"
             }
-            Item { Layout.fillWidth: true }
+
             Label {
-                text: "v" + appVersion
-                opacity: 0.6
-                Layout.rightMargin: 12
+                Layout.alignment: Qt.AlignHCenter
+                text: "Interface ainda sem funcionalidades do age."
+                opacity: 0.7
             }
-        }
-    }
 
-    ColumnLayout {
-        anchors.centerIn: parent
-        spacing: 16
-
-        Label {
-            Layout.alignment: Qt.AlignHCenter
-            text: "Estrutura inicial do agegui"
-            font.pixelSize: 20
-        }
-
-        Label {
-            Layout.alignment: Qt.AlignHCenter
-            text: "Interface ainda sem funcionalidades do age."
-            opacity: 0.7
-        }
-
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 12
-
-            Button {
-                text: "Criptografar"
+            // Campo de senha do próprio Kirigami (mascaramento, sem undo, hints sensíveis).
+            // Ainda não está ligado ao agecrypt.
+            Kirigami.PasswordField {
+                Layout.fillWidth: true
+                placeholderText: "Senha"
                 enabled: false
             }
-            Button {
-                text: "Descriptografar"
-                enabled: false
-            }
-        }
 
-        Label {
-            Layout.alignment: Qt.AlignHCenter
-            text: goVersion
-            font.pixelSize: 11
-            opacity: 0.5
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                spacing: Kirigami.Units.smallSpacing
+
+                Button {
+                    text: "Criptografar"
+                    icon.name: "document-encrypt"
+                    enabled: false
+                }
+                Button {
+                    text: "Descriptografar"
+                    icon.name: "document-decrypt"
+                    enabled: false
+                }
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: "Versão " + appVersion + " · " + goVersion
+                font.pixelSize: 11
+                opacity: 0.5
+            }
         }
     }
 }
