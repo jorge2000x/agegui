@@ -1,8 +1,8 @@
-name: Build age
+name: CI
 
 on:
   push:
-    branches: [main, import-age-source, gui-skeleton]
+    branches: [main, gui-skeleton]
   pull_request:
   workflow_dispatch:
 
@@ -10,31 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: age
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: age/go.mod
-          cache-dependency-path: age/go.sum
-
-      - name: Build
-        run: go build -v ./cmd/...
-
-      - name: Test
-        run: go test ./...
-
-  build-gui:
+  gui:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -55,6 +31,9 @@ jobs:
         with:
           go-version-file: gui/go.mod
           cache-dependency-path: gui/go.sum
+
+      - name: Testes
+        run: go test ./...
 
       - name: Build
         run: go build -v -o agegui .

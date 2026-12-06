@@ -1,2 +1,10 @@
+filippo.io/age v1.4.0 h1:FyjgcNbXLC5mT81Lo2iyguNxbwxoHjgdh2WxbWt6lzc=
+filippo.io/age v1.4.0/go.mod h1:TH/Yr2sSRhCKbaH4XPxpUV0Us8Gv6txYUpiZQWz8Evk=
+filippo.io/hpke v0.4.0 h1:5/x4474aDoFZ1uNpCPLVLXksjcjtsrWSHTV1+3Bgrbk=
+filippo.io/hpke v0.4.0/go.mod h1:EmAN849/P3qdeK+PCMkDpDm83vRHM5cDipBJ8xbQLVY=
 github.com/mappu/miqt v0.15.1-0.20261205072834-e1fb24637246 h1:nwxno6pXD9rdCKKZJAQATL/38IUOMXrSMHlwxvVgqtA=
 github.com/mappu/miqt v0.15.1-0.20261205072834-e1fb24637246/go.mod h1:xFg7ADaO1QSkmXPsPODoKe/bydJpRG9fgCYyIDl/h1U=
+golang.org/x/crypto v0.55.0 h1:hkCEGqiXhJBgBgdeQV7onqFaVpsH9j57volkdrSv2Uk=
+golang.org/x/crypto v0.55.0/go.mod h1:uq0V9dE/fzQuJtbnL+2EhWOE63vo164FY8xqEnV9xis=
+golang.org/x/sys v0.47.0 h1:1jm/D3zEaYYIIfaR1taNE0kRF5pMQjA0OR65ksYE/8c=
+golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
