@@ -1,8 +1,7 @@
 // Command agegui é a interface gráfica do age, construída com miqt (Qt 6 + QML).
 //
-// Esta versão é apenas a estrutura do aplicativo: a janela carrega qml/Main.qml
-// e expõe informações básicas ao QML pelo contexto. A integração com o age
-// ainda não existe.
+// A janela carrega qml/Main.qml. A tela conversa com o Go pela ponte "bridge"
+// (bridge.go), que usa internal/service para criptografar e descriptografar.
 package main
 
 import (
@@ -39,6 +38,10 @@ func main() {
 	engine.RootContext().SetContextProperty2("goVersion", qt.NewQVariant14(fmt.Sprintf("Go %s", goRuntimeVersion())))
 
 	engine.Load(qt.QUrl_FromLocalFile(qmlPath()))
+	if len(engine.RootObjects()) == 0 {
+		fmt.Fprintln(os.Stderr, "agegui: não foi possível carregar a interface (qml/Main.qml).")
+		os.Exit(1)
+	}
 
 	qt.QApplication_Exec()
 }

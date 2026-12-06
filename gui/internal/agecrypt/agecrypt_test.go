@@ -3,6 +3,7 @@ package agecrypt
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -255,5 +256,35 @@ func TestBlankAndLongPassphraseRejected(t *testing.T) {
 	long := bytes.Repeat([]byte("a"), MaxPassphraseLength+1)
 	if _, err := EncryptBytes([]byte("x"), pw(t, string(long))); !errors.Is(err, ErrPassphraseTooLong) {
 		t.Fatalf("senha longa: got %v", err)
+	}
+}
+
+// failWriter e failReader simulam falhas de E/S (disco cheio, leitura com erro).
+type failWriter struct{ err error }
+
+func (w failWriter) Write([]byte) (int, error) { return 0, w.err }
+
+type failReader struct{ err error }
+
+func (r failReader) Read([]byte) (int, error) { return 0, r.err }
+
+// Erros de E/S não podem aparecer como senha incorreta.
+func TestIOErrorsNotMaskedAsWrongPassphrase(t *testing.T) {
+	fastParams(t, 10, 20)
+	enc, err := EncryptBytes([]byte("conteudo"), pw(t, testPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diskFull := errors.New("disco cheio (teste)")
+	err = DecryptStream(failWriter{diskFull}, bytes.NewReader(enc), pw(t, testPass))
+	if !errors.Is(err, diskFull) || errors.Is(err, ErrDecrypt) {
+		t.Fatalf("erro de gravação mascarado: %v", err)
+	}
+
+	readErr := errors.New("erro de leitura (teste)")
+	err = DecryptStream(io.Discard, failReader{readErr}, pw(t, testPass))
+	if !errors.Is(err, readErr) || errors.Is(err, ErrDecrypt) {
+		t.Fatalf("erro de leitura mascarado: %v", err)
 	}
 }

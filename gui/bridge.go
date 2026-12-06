@@ -3,16 +3,16 @@ package main
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
+	"syscall"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
+	"github.com/jorge2000x/agegui/gui/internal/fileurl"
 	"github.com/jorge2000x/agegui/gui/internal/secmem"
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
@@ -47,6 +47,8 @@ type bridge struct {
 func newBridge() *bridge {
 	b := &bridge{props: qml.NewQQmlPropertyMap()}
 	b.setStatus(false, "idle", "")
+	b.props.Insert(keyOverwrite, qt.NewQVariant8(false))
+	b.props.Insert(keyArmored, qt.NewQVariant8(false))
 	b.props.OnValueChanged(b.onValueChanged)
 	return b
 }
@@ -69,10 +71,12 @@ func (b *bridge) setStatus(busy bool, state, message string) {
 func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
 	switch key {
 	case keyPass:
-		if value.ToString() == "" {
+		// Uma única leitura: cada ToString cria uma cópia que não podemos zerar.
+		s := value.ToString()
+		if s == "" {
 			return // limpeza feita por nós mesmos; não reentrar
 		}
-		b.receivePassphrase(value)
+		b.receivePassphrase(s)
 	case keyOp:
 		op := value.ToString()
 		if op == "" {
@@ -83,13 +87,9 @@ func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
 }
 
 // receivePassphrase move a senha para memória travada e limpa a chave do mapa.
-func (b *bridge) receivePassphrase(value *qt.QVariant) {
-	s := value.ToString()
+func (b *bridge) receivePassphrase(s string) {
 	// Limpa a cópia do QML/mapa antes de qualquer outra coisa.
 	b.props.Insert(keyPass, qt.NewQVariant14(""))
-	if s == "" {
-		return
-	}
 	buf, err := secmem.FromBytes([]byte(s))
 	if err != nil {
 		b.setStatus(false, "error", "Não foi possível proteger a senha na memória.")
@@ -114,16 +114,16 @@ func (b *bridge) startOperation(op string) {
 		return
 	}
 
-	src, err := pathFromURL(b.props.Value(keySrc).ToString())
+	src, err := fileurl.ToPath(b.props.Value(keySrc).ToString())
 	if err != nil || src == "" {
 		pass.Destroy()
-		b.setStatus(false, "error", "Escolha o arquivo de origem.")
+		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de origem."))
 		return
 	}
-	dst, err := pathFromURL(b.props.Value(keyDst).ToString())
+	dst, err := fileurl.ToPath(b.props.Value(keyDst).ToString())
 	if err != nil || dst == "" {
 		pass.Destroy()
-		b.setStatus(false, "error", "Escolha o arquivo de destino.")
+		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de destino."))
 		return
 	}
 	opts := service.Options{
@@ -158,20 +158,12 @@ func (b *bridge) startOperation(op string) {
 	}()
 }
 
-// pathFromURL aceita um caminho local ou uma URL file:// (como as do FileDialog).
-func pathFromURL(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", nil
+// pathMessage escolhe a mensagem para um caminho inválido ou ausente.
+func pathMessage(err error, vazio string) string {
+	if err != nil {
+		return "Apenas arquivos locais são suportados."
 	}
-	if strings.HasPrefix(s, "file://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Clean(u.Path), nil
-	}
-	return filepath.Clean(s), nil
+	return vazio
 }
 
 // describe traduz erros para mensagens da UI sem vazar senha nem conteúdo.
@@ -192,6 +184,8 @@ func describe(err error) string {
 		return err.Error()
 	case errors.Is(err, os.ErrPermission):
 		return "Permissão negada no arquivo ou no diretório."
+	case errors.Is(err, syscall.ENOSPC):
+		return "Não há espaço em disco suficiente."
 	default:
 		return "A operação falhou."
 	}

@@ -180,7 +180,10 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer) error {
 	}
 	identity.SetMaxWorkFactor(maxDecryptWorkFactor)
 
-	br := bufio.NewReaderSize(src, maxArmorLeadingWhitespace+len(armor.Header)+64)
+	rt := &trackingReader{r: src}
+	wt := &trackingWriter{w: dst}
+
+	br := bufio.NewReaderSize(rt, maxArmorLeadingWhitespace+len(armor.Header)+64)
 	head, _ := br.Peek(maxArmorLeadingWhitespace + len(armor.Header))
 	var in io.Reader = br
 	if hasArmorHeader(head) {
@@ -189,16 +192,55 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer) error {
 
 	r, err := age.Decrypt(in, identity)
 	if err != nil {
-		return ErrDecrypt
+		return decryptFailure(rt, wt)
 	}
 
 	scratch := make([]byte, streamCopyBufSize)
 	defer secmem.WipeSlice(scratch)
 
-	if _, err := io.CopyBuffer(dst, r, scratch); err != nil {
-		return ErrDecrypt
+	if _, err := io.CopyBuffer(wt, r, scratch); err != nil {
+		return decryptFailure(rt, wt)
 	}
 	return nil
+}
+
+// decryptFailure separa falhas de E/S (leitura ou gravação) de falhas do arquivo
+// ou da senha, que continuam genéricas (ErrDecrypt).
+func decryptFailure(rt *trackingReader, wt *trackingWriter) error {
+	if rt.err != nil {
+		return fmt.Errorf("lendo o arquivo: %w", rt.err)
+	}
+	if wt.err != nil {
+		return fmt.Errorf("gravando o resultado: %w", wt.err)
+	}
+	return ErrDecrypt
+}
+
+// trackingReader e trackingWriter guardam o primeiro erro real de E/S.
+type trackingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (t *trackingReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && err != io.EOF && t.err == nil {
+		t.err = err
+	}
+	return n, err
+}
+
+type trackingWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (t *trackingWriter) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	return n, err
 }
 
 // EncryptBytes criptografa plain com a senha e devolve o resultado em armadura

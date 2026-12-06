@@ -75,11 +75,16 @@ func New(size int) (*Buffer, error) {
 		return nil, err
 	}
 
-	return &Buffer{
+	b := &Buffer{
 		mapping: mapping,
 		data:    data[:size],
 		locked:  true,
-	}, nil
+	}
+	// Rede de segurança: se o Buffer for coletado sem Destroy, a região é liberada.
+	// Não substitui Destroy. Atenção: o slice de Bytes() não mantém o Buffer vivo;
+	// use runtime.KeepAlive(buf) enquanto o slice estiver em uso.
+	runtime.SetFinalizer(b, (*Buffer).Destroy)
+	return b, nil
 }
 
 // FromBytes copia src para um novo Buffer travado, torna o buffer somente leitura
@@ -130,26 +135,35 @@ func (b *Buffer) Len() int {
 	return len(b.data)
 }
 
-// Wipe zera o conteúdo sem liberar a memória.
-func (b *Buffer) Wipe() {
+// Wipe zera o conteúdo sem liberar a memória. Se as páginas não puderem voltar
+// a ser graváveis, devolve erro e não escreve nelas (escrever em página
+// somente leitura derruba o processo).
+func (b *Buffer) Wipe() error {
 	if b == nil || b.mapping == nil {
-		return
+		return nil
 	}
-	b.unfreeze()
+	if err := b.unfreeze(); err != nil {
+		return err
+	}
 	clear(b.data)
 	runtime.KeepAlive(b.data)
+	return nil
 }
 
 // Destroy zera, destrava e libera a memória. Chamadas repetidas são seguras.
+// Se não for possível reabrir as páginas para escrita, o zeramento é pulado
+// (escrever aborta o processo) e a região é liberada mesmo assim.
 func (b *Buffer) Destroy() {
 	if b == nil || b.mapping == nil {
 		return
 	}
+	runtime.SetFinalizer(b, nil)
 	page := os.Getpagesize()
 	region := b.mapping[page : len(b.mapping)-page] // inclui o padding da última página
-	b.unfreeze()
-	clear(region)
-	runtime.KeepAlive(region)
+	if err := b.unfreeze(); err == nil {
+		clear(region)
+		runtime.KeepAlive(region)
+	}
 	if b.locked {
 		_ = unix.Munlock(region)
 	}
@@ -157,18 +171,21 @@ func (b *Buffer) Destroy() {
 	b.mapping = nil
 	b.data = nil
 	b.locked = false
+	b.frozen = false
 }
 
 // unfreeze restaura a escrita nas páginas, se estavam em PROT_READ.
-func (b *Buffer) unfreeze() {
+func (b *Buffer) unfreeze() error {
 	if !b.frozen {
-		return
+		return nil
 	}
 	page := os.Getpagesize()
 	region := b.mapping[page : len(b.mapping)-page]
-	if err := unix.Mprotect(region, unix.PROT_READ|unix.PROT_WRITE); err == nil {
-		b.frozen = false
+	if err := unix.Mprotect(region, unix.PROT_READ|unix.PROT_WRITE); err != nil {
+		return fmt.Errorf("secmem: mprotect(leitura e escrita): %w", err)
 	}
+	b.frozen = false
+	return nil
 }
 
 // Locked informa se a memória está travada (mlock) e fora do swap.

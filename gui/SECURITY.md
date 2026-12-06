@@ -45,6 +45,12 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | Arquivo de saída escrito em temporário no mesmo diretório e renomeado (sem saída parcial) | `internal/service` |
 | Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
 | Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `bridge.go` |
+| Senha lida do QML uma única vez (uma cópia Go, não duas) | `bridge.go` (`onValueChanged`) |
+| Falha ao reabrir páginas para escrita não derruba o processo: o zeramento é pulado e a região é liberada | `secmem.Destroy`, `secmem.Wipe` (devolve erro) |
+| Rede de segurança: buffer coletado sem `Destroy` é liberado pelo GC | `secmem.New` (finalizer) |
+| Erros de disco ou leitura não aparecem como "senha incorreta" | `agecrypt.decryptFailure` |
+| Só arquivos locais são aceitos; URLs remotas ou com host são recusadas | `internal/fileurl` |
+| Aplicativo encerra com erro se a interface QML não carregar | `main.go` |
 
 ## Limitações (o que não é garantido)
 

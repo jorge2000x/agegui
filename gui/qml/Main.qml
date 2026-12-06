@@ -17,6 +17,7 @@ Kirigami.ApplicationWindow {
     readonly property string message: bridge.message ? String(bridge.message) : ""
 
     // Estado local da tela (não contém senha).
+    property string mode: "encrypt" // "encrypt" ou "decrypt"
     property bool srcSet: false
     property bool dstSet: false
     property string srcName: ""
@@ -29,25 +30,28 @@ Kirigami.ApplicationWindow {
 
     // Lê a senha UMA vez, entrega ao Go e limpa os campos na mesma função.
     // O Go move a senha para memória travada e limpa a chave "pass" do mapa.
-    function run(op) {
+    function run() {
         formError = "";
+        if (busy) return;
+        if (!srcSet || !dstSet) {
+            formError = "Escolha a origem e o destino.";
+            return;
+        }
         if (passField.text.length === 0) {
             formError = "Digite a senha.";
             return;
         }
-        if (op === "encrypt") {
-            if (passField.text !== confirmField.text) {
-                formError = "As senhas não coincidem.";
-                confirmField.clear();
-                return;
-            }
+        if (mode === "encrypt" && passField.text !== confirmField.text) {
+            formError = "As senhas não coincidem.";
+            confirmField.clear();
+            return;
         }
         bridge.pass = passField.text;
         passField.clear();
         confirmField.clear();
         // Escrever "" antes força o valueChanged mesmo se "op" tiver o mesmo valor.
         bridge.op = "";
-        bridge.op = op;
+        bridge.op = mode;
     }
 
     FileDialog {
@@ -87,6 +91,27 @@ Kirigami.ApplicationWindow {
                 level: 2
                 text: "Criptografar ou descriptografar um arquivo"
                 wrapMode: Text.WordWrap
+            }
+
+            ButtonGroup { id: modeGroup }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+
+                RadioButton {
+                    text: "Criptografar"
+                    checked: true
+                    enabled: !window.busy
+                    ButtonGroup.group: modeGroup
+                    onToggled: { if (checked) window.mode = "encrypt"; }
+                }
+                RadioButton {
+                    text: "Descriptografar"
+                    enabled: !window.busy
+                    ButtonGroup.group: modeGroup
+                    onToggled: { if (checked) window.mode = "decrypt"; }
+                }
             }
 
             GridLayout {
@@ -129,6 +154,7 @@ Kirigami.ApplicationWindow {
             CheckBox {
                 text: "Saída em armadura ASCII (ao criptografar)"
                 enabled: !window.busy
+                visible: window.mode === "encrypt"
                 onToggled: bridge.armored = checked
             }
 
@@ -137,13 +163,19 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 placeholderText: "Senha"
                 enabled: !window.busy
+                onAccepted: {
+                    if (window.mode === "encrypt") confirmField.forceActiveFocus();
+                    else window.run();
+                }
             }
 
             Kirigami.PasswordField {
                 id: confirmField
                 Layout.fillWidth: true
-                placeholderText: "Confirme a senha (ao criptografar)"
+                visible: window.mode === "encrypt"
+                placeholderText: "Confirme a senha"
                 enabled: !window.busy
+                onAccepted: window.run()
             }
 
             RowLayout {
@@ -151,16 +183,10 @@ Kirigami.ApplicationWindow {
                 spacing: Kirigami.Units.smallSpacing
 
                 Button {
-                    text: "Criptografar"
-                    icon.name: "document-encrypt"
+                    text: window.mode === "encrypt" ? "Criptografar" : "Descriptografar"
+                    icon.name: window.mode === "encrypt" ? "document-encrypt" : "document-decrypt"
                     enabled: !window.busy && window.srcSet && window.dstSet
-                    onClicked: window.run("encrypt")
-                }
-                Button {
-                    text: "Descriptografar"
-                    icon.name: "document-decrypt"
-                    enabled: !window.busy && window.srcSet && window.dstSet
-                    onClicked: window.run("decrypt")
+                    onClicked: window.run()
                 }
                 BusyIndicator {
                     running: window.busy
