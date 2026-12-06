@@ -29,7 +29,7 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 | `mlock`: senha não vai para o swap; falha fechada se não conseguir | `secmem.New` (`ErrNotLocked`) |
 | Páginas de guarda (PROT_NONE) antes e depois do buffer | `secmem.New` |
 | Zeragem antes de liberar (`clear`), inclusive padding da página | `secmem.Buffer.Destroy` |
-| Senha de entrada zerada pelo pacote, também em caso de erro | `takePassphrase`, `secmem.FromBytes` |
+| Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `secmem.FromBytes`, `bridge.go` (`startOperation`) |
 | Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
 | Sem core dumps (`RLIMIT_CORE = 0`) | `secmem.Harden` |
 | Páginas do segredo excluídas de core dumps, inclusive via pipe (`MADV_DONTDUMP`) | `secmem_linux.go` |

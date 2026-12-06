@@ -133,14 +133,14 @@ func (b *bridge) startOperation(op string) {
 
 	b.setStatus(true, "working", "Processando…")
 
-	// A goroutine é dona de "pass" até terminar. Quem mexe no Qt volta
+	// A goroutine usa "pass" emprestado (só leitura) e o destrói ao terminar. Quem mexe no Qt volta
 	// para a thread principal com mainthread.Wait.
 	go func() {
 		var opErr error
 		if op == "encrypt" {
-			opErr = service.EncryptFile(src, dst, pass.Bytes(), opts)
+			opErr = service.EncryptFile(src, dst, pass, opts)
 		} else {
-			opErr = service.DecryptFile(src, dst, pass.Bytes(), opts)
+			opErr = service.DecryptFile(src, dst, pass, opts)
 		}
 		pass.Destroy()
 

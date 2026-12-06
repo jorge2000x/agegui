@@ -5,9 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
 const pass = "senha-do-teste-123"
@@ -34,12 +35,29 @@ func fixture(t *testing.T) (enc string, plain []byte) {
 			return
 		}
 		fixEnc = filepath.Join(fixDir, "plain.txt.age")
-		fixErr = EncryptFile(src, fixEnc, []byte(pass), Options{})
+		p, err := secmem.FromBytes([]byte(pass))
+		if err != nil {
+			fixErr = err
+			return
+		}
+		fixErr = EncryptFile(src, fixEnc, p, Options{})
+		p.Destroy()
 	})
 	if fixErr != nil {
 		t.Fatalf("fixture: %v", fixErr)
 	}
 	return fixEnc, fixPlain
+}
+
+// pwBuf cria um buffer protegido com a senha, como a GUI faz. Destruído ao fim do teste.
+func pwBuf(t *testing.T, s string) *secmem.Buffer {
+	t.Helper()
+	b, err := secmem.FromBytes([]byte(s))
+	if err != nil {
+		t.Fatalf("secmem.FromBytes: %v", err)
+	}
+	t.Cleanup(b.Destroy)
+	return b
 }
 
 func TestMain(m *testing.M) {
@@ -53,7 +71,7 @@ func TestMain(m *testing.M) {
 func TestRoundTripFile(t *testing.T) {
 	enc, plain := fixture(t)
 	dst := filepath.Join(t.TempDir(), "saida.txt")
-	if err := DecryptFile(enc, dst, []byte(pass), Options{}); err != nil {
+	if err := DecryptFile(enc, dst, pwBuf(t, pass), Options{}); err != nil {
 		t.Fatalf("DecryptFile: %v", err)
 	}
 	got, err := os.ReadFile(dst)
@@ -73,7 +91,7 @@ func TestWrongPassphraseLeavesNoFile(t *testing.T) {
 	enc, _ := fixture(t)
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "saida.txt")
-	if err := DecryptFile(enc, dst, []byte("senha-errada-xyz"), Options{}); err == nil {
+	if err := DecryptFile(enc, dst, pwBuf(t, "senha-errada-xyz"), Options{}); err == nil {
 		t.Fatal("senha errada deveria falhar")
 	}
 	entries, _ := os.ReadDir(dir)
@@ -84,7 +102,7 @@ func TestWrongPassphraseLeavesNoFile(t *testing.T) {
 
 func TestSameFileRejectedBeforeCrypto(t *testing.T) {
 	enc, _ := fixture(t)
-	err := DecryptFile(enc, enc, []byte(pass), Options{Overwrite: true})
+	err := DecryptFile(enc, enc, pwBuf(t, pass), Options{Overwrite: true})
 	if !errors.Is(err, ErrSameFile) {
 		t.Fatalf("got %v, want ErrSameFile", err)
 	}
@@ -96,7 +114,7 @@ func TestExistingDestinationNeedsOverwrite(t *testing.T) {
 	if err := os.WriteFile(dst, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := DecryptFile(enc, dst, []byte(pass), Options{})
+	err := DecryptFile(enc, dst, pwBuf(t, pass), Options{})
 	if !errors.Is(err, ErrExists) {
 		t.Fatalf("got %v, want ErrExists", err)
 	}
@@ -107,16 +125,17 @@ func TestExistingDestinationNeedsOverwrite(t *testing.T) {
 
 func TestDirectoryAsSourceRejected(t *testing.T) {
 	dir := t.TempDir()
-	err := DecryptFile(dir, filepath.Join(t.TempDir(), "x"), []byte(pass), Options{})
+	err := DecryptFile(dir, filepath.Join(t.TempDir(), "x"), pwBuf(t, pass), Options{})
 	if !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("got %v, want ErrNotRegular", err)
 	}
 }
 
-func TestPassphraseWipedOnServiceError(t *testing.T) {
-	p := []byte("senha-que-deve-sumir")
+// Erro antecipado (origem inexistente): o serviço não deve alterar a senha emprestada.
+func TestPassphraseNotChangedOnServiceError(t *testing.T) {
+	p := pwBuf(t, "senha-que-nao-deve-mudar")
 	_ = DecryptFile(filepath.Join(t.TempDir(), "nao-existe"), "x", p, Options{})
-	if strings.Trim(string(p), "\x00") != "" {
-		t.Fatal("senha não foi zerada em erro antecipado")
+	if string(p.Bytes()) != "senha-que-nao-deve-mudar" {
+		t.Fatal("service alterou a senha emprestada em erro antecipado")
 	}
 }

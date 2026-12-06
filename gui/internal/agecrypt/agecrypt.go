@@ -4,7 +4,7 @@
 // Garantias e limites:
 //   - a senha fica numa região travada (secmem: mmap, mlock, PROT_READ, páginas
 //     de guarda) e é destruída ao fim da operação;
-//   - o slice passado em pass é ZERADO até cap(pass), mesmo em caso de erro;
+//   - a senha é um *secmem.Buffer emprestado: o pacote só lê; quem o criou o destrói;
 //   - senhas têm tamanho mínimo/máximo e não podem ser apenas espaços ao criptografar;
 //   - operações scrypt são serializadas (uma por vez) para limitar o uso de RAM;
 //   - buffers temporários de streaming são zerados ao término da operação;
@@ -67,17 +67,14 @@ var (
 	ErrDecrypt = errors.New("não foi possível descriptografar: senha incorreta ou arquivo inválido")
 )
 
-// takePassphrase valida a senha, copia para memória travada e zera pass.
-func takePassphrase(pass []byte, encrypting bool) (*secmem.Buffer, error) {
-	if err := checkPassphrase(pass, encrypting); err != nil {
-		secmem.WipeSlice(pass)
+// passphraseBytes valida a senha emprestada e devolve seus bytes. Não zera nada:
+// o buffer pertence ao chamador, que o destrói.
+func passphraseBytes(pass *secmem.Buffer, encrypting bool) ([]byte, error) {
+	b := pass.Bytes() // aceita nil: Bytes() de um buffer nil devolve nil
+	if err := checkPassphrase(b, encrypting); err != nil {
 		return nil, err
 	}
-	buf, err := secmem.FromBytes(pass) // copia e zera pass até cap(pass)
-	if err != nil {
-		return nil, fmt.Errorf("protegendo a senha: %w", err)
-	}
-	return buf, nil
+	return b, nil
 }
 
 func checkPassphrase(pass []byte, encrypting bool) error {
@@ -115,19 +112,18 @@ func hasArmorHeader(head []byte) bool {
 
 // EncryptStream lê src até o fim, criptografa com a senha e escreve em dst.
 // Se armored for true, a saída é texto ASCII (armadura do age).
-// pass é zerado pelo pacote.
-func EncryptStream(dst io.Writer, src io.Reader, pass []byte, armored bool) error {
-	buf, err := takePassphrase(pass, true)
+// pass é emprestado: quem o criou o destrói.
+func EncryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer, armored bool) error {
+	b, err := passphraseBytes(pass, true)
 	if err != nil {
 		return err
 	}
-	defer buf.Destroy()
 
 	scryptSem <- struct{}{}
 	defer func() { <-scryptSem }()
 
-	recipient, err := age.NewScryptRecipient(passString(buf.Bytes()))
-	runtime.KeepAlive(buf)
+	recipient, err := age.NewScryptRecipient(passString(b))
+	runtime.KeepAlive(pass)
 	if err != nil {
 		return fmt.Errorf("configurando destinatário: %w", err)
 	}
@@ -163,23 +159,22 @@ func EncryptStream(dst io.Writer, src io.Reader, pass []byte, armored bool) erro
 }
 
 // DecryptStream descriptografa src (binário ou em armadura) e escreve o texto
-// claro em dst. pass é zerado pelo pacote.
+// claro em dst. pass é emprestado: quem o criou o destrói.
 //
 // Atenção: em caso de erro durante a leitura do payload (ex.: arquivo truncado),
 // dst pode já ter recebido blocos anteriores. Para arquivos em disco, escreva
 // em um arquivo temporário e só renomeie ao final.
-func DecryptStream(dst io.Writer, src io.Reader, pass []byte) error {
-	buf, err := takePassphrase(pass, false)
+func DecryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer) error {
+	b, err := passphraseBytes(pass, false)
 	if err != nil {
 		return err
 	}
-	defer buf.Destroy()
 
 	scryptSem <- struct{}{}
 	defer func() { <-scryptSem }()
 
-	identity, err := age.NewScryptIdentity(passString(buf.Bytes()))
-	runtime.KeepAlive(buf)
+	identity, err := age.NewScryptIdentity(passString(b))
+	runtime.KeepAlive(pass)
 	if err != nil {
 		return fmt.Errorf("configurando identidade: %w", err)
 	}
@@ -207,8 +202,8 @@ func DecryptStream(dst io.Writer, src io.Reader, pass []byte) error {
 }
 
 // EncryptBytes criptografa plain com a senha e devolve o resultado em armadura
-// ASCII. pass é zerado pelo pacote.
-func EncryptBytes(plain, pass []byte) ([]byte, error) {
+// ASCII. pass é emprestado: quem o criou o destrói.
+func EncryptBytes(plain []byte, pass *secmem.Buffer) ([]byte, error) {
 	var out bytes.Buffer
 	if err := EncryptStream(&out, bytes.NewReader(plain), pass, true); err != nil {
 		return nil, err
@@ -238,8 +233,8 @@ func (l *lazyPreallocBuffer) Write(p []byte) (int, error) {
 // Só devolve o texto claro se o arquivo inteiro foi autenticado; em qualquer
 // erro, nenhum texto claro é retornado e o buffer interno é zerado até cap.
 // O chamador deve zerar o slice retornado (secmem.WipeSlice) quando terminar.
-// pass é zerado pelo pacote.
-func DecryptBytes(ciphertext, pass []byte) ([]byte, error) {
+// pass é emprestado: quem o criou o destrói.
+func DecryptBytes(ciphertext []byte, pass *secmem.Buffer) ([]byte, error) {
 	out := &lazyPreallocBuffer{hint: len(ciphertext)}
 	if err := DecryptStream(out, bytes.NewReader(ciphertext), pass); err != nil {
 		secmem.WipeSlice(out.buf.Bytes())

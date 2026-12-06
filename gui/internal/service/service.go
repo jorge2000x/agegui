@@ -8,7 +8,7 @@
 //     fica no destino;
 //   - origem e destino não podem ser o mesmo arquivo;
 //   - o destino não é sobrescrito sem Options.Overwrite;
-//   - a senha é zerada pelo pacote, mesmo em erro (ver agecrypt).
+//   - a senha é um buffer emprestado: quem o criou o destrói (ver agecrypt).
 //
 // Limitação: se o processo for morto no meio, o temporário `.agegui-*.tmp` pode
 // sobrar no diretório. Remover um arquivo não apaga seus blocos do disco.
@@ -39,17 +39,15 @@ type Options struct {
 	Armored bool
 }
 
-// EncryptFile criptografa src com a senha e grava em dst. pass é zerado.
-func EncryptFile(src, dst string, pass []byte, opts Options) error {
-	defer secmem.WipeSlice(pass)
+// EncryptFile criptografa src com a senha e grava em dst. pass é emprestado.
+func EncryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
 	return transform(src, dst, opts, func(out io.Writer, in io.Reader) error {
 		return agecrypt.EncryptStream(out, in, pass, opts.Armored)
 	})
 }
 
-// DecryptFile descriptografa src com a senha e grava em dst. pass é zerado.
-func DecryptFile(src, dst string, pass []byte, opts Options) error {
-	defer secmem.WipeSlice(pass)
+// DecryptFile descriptografa src com a senha e grava em dst. pass é emprestado.
+func DecryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
 	return transform(src, dst, opts, func(out io.Writer, in io.Reader) error {
 		return agecrypt.DecryptStream(out, in, pass)
 	})
