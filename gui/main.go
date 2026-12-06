@@ -22,9 +22,9 @@ func main() {
 	qt.QCoreApplication_SetApplicationVersion(appVersion)
 
 	engine := qml.NewQQmlApplicationEngine()
-	engine.RootContext().SetContextProperty("appName", qt.NewQVariant14("agegui"))
-	engine.RootContext().SetContextProperty("appVersion", qt.NewQVariant14(appVersion))
-	engine.RootContext().SetContextProperty("goVersion", qt.NewQVariant14(fmt.Sprintf("Go %s", goRuntimeVersion())))
+	engine.RootContext().SetContextProperty2("appName", qt.NewQVariant14("agegui"))
+	engine.RootContext().SetContextProperty2("appVersion", qt.NewQVariant14(appVersion))
+	engine.RootContext().SetContextProperty2("goVersion", qt.NewQVariant14(fmt.Sprintf("Go %s", goRuntimeVersion())))
 
 	engine.Load(qt.QUrl_FromLocalFile(qmlPath()))
 
