@@ -32,13 +32,24 @@ const appVersion = "0.1.0-dev"
 // Por que não usar SetContextProperty direto para os textos? O miqt só aceita
 // QObject nele. Por isso os textos vão por SetContextProperty2, dentro de QVariant.
 //
-// Limite: os.Exit não executa defer. Então o br.Close() só roda quando main
-// termina normalmente. No caminho de erro do passo 5, ainda não há senha
-// pendente, porque o QML não chegou a carregar.
+// Limite: os caminhos de erro usam memguard.SafeExit, que limpa as senhas antes
+// de sair. Ele não executa defer, então br.Close() só roda quando main termina
+// normalmente. No caminho de erro do passo 5, ainda não há senha pendente, porque
+// o QML não chegou a carregar.
 func main() {
+	// Limpa as senhas ao sair pelo caminho normal. Saídas com memguard.SafeExit também limpam.
+	defer memguard.Purge()
+
 	if err := hardenProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "agegui: falha ao endurecer o processo:", err)
-		os.Exit(1)
+		memguard.SafeExit(1)
+	}
+
+	// Testa o travamento de memória antes de qualquer senha. Sem isso, a falha apareceria
+	// como pânico no meio de uma operação (ver checkLockedMemory).
+	if err := checkLockedMemory(); err != nil {
+		fmt.Fprintln(os.Stderr, "agegui: não foi possível travar memória para a senha (verifique o limite com `ulimit -l`):", err)
+		memguard.SafeExit(1)
 	}
 
 	// Ctrl+C e SIGTERM: remove os temporários e encerra. Ver RemoveActiveTemps.
@@ -59,7 +70,7 @@ func main() {
 	engine.LoadData(mainQML)
 	if len(engine.RootObjects()) == 0 {
 		fmt.Fprintln(os.Stderr, "agegui: não foi possível carregar a interface (Main.qml).")
-		os.Exit(1)
+		memguard.SafeExit(1)
 	}
 
 	qt.QApplication_Exec()

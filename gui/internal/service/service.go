@@ -6,24 +6,26 @@
 // rejeitada: gravar direto no destino, porque um erro no meio deixaria saída
 // parcial.
 //
-// O temporário é criado com renameio (github.com/google/renameio/v2), que
-// troca o arquivo de forma atômica no fim. Se o app recebe SIGINT ou SIGTERM
-// antes disso, RemoveActiveTemps apaga o temporário.
+// O temporário é criado com renameio (github.com/google/renameio/v2). Se o app
+// recebe SIGINT ou SIGTERM antes do fim, RemoveActiveTemps apaga o temporário.
 //
-// Limite: a checagem de existência do destino não é atômica. Veja transform.
+// Limite: em sistemas de arquivos sem hard link (ex.: FAT, exFAT), a proteção
+// contra sobrescrita sem confirmação volta a ser uma checagem seguida de rename.
+// Veja publish.
 package service
 
 import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/google/renameio/v2"
+	"syscall"
 
 	"github.com/awnumar/memguard"
+	"github.com/google/renameio/v2"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
 )
@@ -104,32 +106,34 @@ func untrackTemp(name string) {
 
 // transform aplica fn de src para dst com as garantias do pacote. Passos:
 //
-//  1. Checa a origem: deve ser arquivo comum (ErrNotRegular, se não for).
-//  2. Checa o destino: não pode ser o mesmo arquivo da origem (ErrSameFile)
-//     e, sem Overwrite, não pode existir (ErrExists).
+//  1. Abre a origem e confere o arquivo aberto (fstat), não o caminho. Assim o
+//     que é verificado é o que será lido. Origem que não é arquivo comum
+//     gera ErrNotRegular.
+//  2. Checagem rápida do destino: não pode ser o mesmo arquivo da origem
+//     (ErrSameFile) e, sem Overwrite, não pode existir (ErrExists). Serve para
+//     falhar antes de criptografar. A garantia final vem do passo 5.
 //  3. Cria o temporário com renameio no MESMO diretório do destino, com
 //     permissão 0600.
 //  4. Grava com fn.
-//  5. CloseAtomicallyReplace: sincroniza no disco, fecha e troca o temporário
-//     pelo destino.
+//  5. publish: troca o temporário pelo destino (ver publish).
 //
-// Por que renameio e não os.CreateTemp + os.Rename: renameio já faz a troca
-// atômica e cuida do fechamento e da limpeza. Assim não repetimos essa lógica
-// à mão. Alternativa: escrever a limpeza direto aqui. Não foi feito, para ter
+// Por que o mesmo diretório: rename e link só funcionam dentro do mesmo sistema
+// de arquivos. Assim o destino aparece completo ou não aparece.
+//
+// Por que renameio e não os.CreateTemp: renameio cuida da permissão e da
+// limpeza. Alternativa: escrever a limpeza à mão aqui. Não foi feito, para ter
 // menos código de arquivo para manter.
 //
-// Por que o mesmo diretório: rename só é atômico dentro do mesmo sistema de
-// arquivos. Assim o destino aparece completo ou não aparece.
-//
-// Limite conhecido (item 2.2 da revisão, ainda pendente): a checagem de
-// existência acontece antes da gravação e não é atômica. Se alguém criar o
-// destino durante a operação, a troca final o substitui sem aviso. Uma versão
-// que não sobrescreve de jeito nenhum precisaria de link(2) ou de os.Root.
-//
-// Se algo falha antes da troca, o temporário é fechado e removido. O nome do
-// temporário fica registrado enquanto a operação roda, para RemoveActiveTemps.
+// Se algo falha antes da publicação, o temporário é fechado e removido. O nome
+// do temporário fica registrado enquanto a operação roda, para RemoveActiveTemps.
 func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reader) error) error {
-	srcInfo, err := os.Stat(src)
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("abrindo a origem: %w", err)
+	}
+	defer in.Close()
+
+	srcInfo, err := in.Stat()
 	if err != nil {
 		return fmt.Errorf("lendo a origem: %w", err)
 	}
@@ -148,12 +152,6 @@ func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reade
 		return fmt.Errorf("verificando o destino: %w", err)
 	}
 
-	in, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("abrindo a origem: %w", err)
-	}
-	defer in.Close()
-
 	tmp, err := renameio.TempFile(filepath.Dir(dst), dst)
 	if err != nil {
 		return fmt.Errorf("criando o arquivo temporário: %w", err)
@@ -162,7 +160,7 @@ func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reade
 	trackTemp(name)
 	defer untrackTemp(name)
 
-	// Só roda se a troca final não aconteceu. Depois da troca, Cleanup não faz nada.
+	// Só roda se a publicação não terminou. Depois dela, Cleanup não faz nada.
 	committed := false
 	defer func() {
 		if !committed {
@@ -173,9 +171,65 @@ func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reade
 	if err := fn(tmp, in); err != nil {
 		return err
 	}
-	if err := tmp.CloseAtomicallyReplace(); err != nil {
-		return fmt.Errorf("finalizando o destino: %w", err)
+	if err := publish(tmp, dst, opts.Overwrite); err != nil {
+		return err
 	}
 	committed = true
 	return nil
+}
+
+// publish coloca o temporário no lugar de dst.
+//
+// Com Overwrite, a troca é um rename atômico (CloseAtomicallyReplace): o destino
+// antigo é substituído de uma vez.
+//
+// Sem Overwrite, usamos link(2) em vez de rename. link falha se dst já existir,
+// então um arquivo que apareça durante a criptografia não é substituído. Isso
+// fecha a janela de corrida (item 2.2 da revisão). Depois do link, o nome
+// temporário é removido; o conteúdo continua em dst.
+//
+// Limite: link não existe em todo sistema de arquivos (FAT, exFAT). Nesse caso,
+// voltamos a checar a existência e a fazer rename. Esse caminho tem a corrida
+// descrita em transform.
+//
+// Se o link dá certo e a remoção do temporário falha, a operação devolve o erro
+// mesmo com dst gravado. Cleanup tenta remover o temporário de novo. Caso raro:
+// o temporário fica na pasta de destino, com o mesmo conteúdo de dst.
+func publish(tmp *renameio.PendingFile, dst string, overwrite bool) error {
+	if overwrite {
+		if err := tmp.CloseAtomicallyReplace(); err != nil {
+			return fmt.Errorf("finalizando o destino: %w", err)
+		}
+		return nil
+	}
+
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("gravando no disco: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("fechando o temporário: %w", err)
+	}
+	name := tmp.Name()
+
+	err := os.Link(name, dst)
+	if err == nil {
+		if err := os.Remove(name); err != nil {
+			return fmt.Errorf("removendo o temporário: %w", err)
+		}
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return ErrExists
+	}
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EXDEV) {
+		// Sem hard link neste sistema de arquivos. Checagem e rename, com a corrida.
+		if _, statErr := os.Lstat(dst); statErr == nil {
+			return ErrExists
+		}
+		if err := os.Rename(name, dst); err != nil {
+			return fmt.Errorf("finalizando o destino: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("finalizando o destino: %w", err)
 }

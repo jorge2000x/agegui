@@ -30,7 +30,10 @@ anterior (`internal/secmem`) foi removida desta versão; ela continua na branch
 | Prática | Onde |
 |---|---|
 | Senha fora do heap do Go, em memória travada (mlock; sem swap) | `memguard.NewBufferFromBytes` (`cmd/agegui/bridge.go`, `receivePassphrase`) |
-| Falha ao travar a memória recusa a senha; nada é guardado sem proteção | `receivePassphrase` (`Size() == 0`) |
+| Travamento de memória testado antes da janela abrir; sem ele o app não abre | `checkLockedMemory` (`cmd/agegui/memlock.go`), `cmd/agegui/main.go` |
+| Pânico do memguard ao travar memória em tempo de execução vira erro, e a senha não é guardada | `protectPassphrase` (`cmd/agegui/memlock.go`), `receivePassphrase` |
+| Uma operação por vez, checada no Go (não só no QML) | `bridge.busy` (`cmd/agegui/bridge.go`) |
+| Limpeza das senhas ao sair, também pelos caminhos de erro | `defer memguard.Purge()`, `memguard.SafeExit` (`main.go`) |
 | Senha congelada (somente leitura) depois de criada | `NewBufferFromBytes` (já congela) |
 | Zeragem do buffer ao destruir | `LockedBuffer.Destroy` |
 | Zeragem do `[]byte` de origem quando a proteção falha | `receivePassphrase` (`memguard.WipeBytes`) |
@@ -47,6 +50,8 @@ anterior (`internal/secmem`) foi removida desta versão; ela continua na branch
 | Senha de confirmação comparada no QML; nunca exibida nem registrada | `cmd/agegui/Main.qml` |
 | Campo com `echoMode` de senha, sem sugestão de texto nem autocorreção | `Kirigami.PasswordField` |
 | Arquivo de saída escrito em temporário no mesmo diretório (permissão 0600) e trocado de forma atômica; sem saída parcial | `internal/service` (`renameio.TempFile`, `CloseAtomicallyReplace`) |
+| Sem sobrescrever, o destino é criado com `link(2)`, que falha se ele já existir (fecha a corrida de checagem e troca) | `internal/service` (`publish`) |
+| Origem é aberta antes e conferida pelo arquivo aberto (fstat), não pelo caminho | `internal/service` (`transform`) |
 | Temporário removido em erro, cancelamento ou sinal | `internal/service` (`Cleanup`, `RemoveActiveTemps`) |
 | Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
 | Origem e destino iguais são recusados (não apaga a origem) | `internal/service` (`ErrSameFile`) |
@@ -70,10 +75,11 @@ como perdidos não são cobertos hoje.
   é pequeno, mas a proteção deixou de existir.
 - **Perdido no macOS: `MADV_ZERO_WIRED_PAGES`.** O kernel deixa de zerar as páginas
   travadas ao sair do processo. Em macOS, a proteção anterior não é reproduzida.
-- **Mudou: falha ao reabrir páginas para zerar.** Antes, o secmem devolvia erro
-  e pulava a zeragem. Agora o memguard entra em pânico (limpa os buffers e
-  encerra o processo). Isso é mais rígido: um fracasso aqui não deixa segredo
-  parcialmente limpo.
+- **Mudou: falha de memória vira pânico, não erro.** Antes, o secmem devolvia
+  erro e o app tratava. O memguard entra em pânico: limpa os buffers e, se nada
+  capturar, o processo cai. O app testa o travamento no início (`checkLockedMemory`),
+  e a falha em tempo de execução é capturada em `protectPassphrase`. O memguard
+  limpa antes do pânico, então um fracasso não deixa segredo parcialmente limpo.
 - **Perdido: rede de segurança do GC (finalizer).** Um buffer esquecido sem
   `Destroy` não é liberado pelo coletor de lixo. Ele fica na lista global do
   memguard até `Destroy` ou até o `Purge` ao sair. O código destrói as senhas em
@@ -102,15 +108,17 @@ como perdidos não são cobertos hoje.
    testado nem protegido naquela plataforma (`harden_other.go` não faz nada).
 7. **Root** lê a memória de qualquer processo. No macOS não há equivalente seguro
    a `PR_SET_DUMPABLE`: `PT_DENY_ATTACH` impediria depuração legítima.
-8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz o memguard não
-   travar a senha. O app então recusa a senha com a mensagem "Não foi possível
-   proteger a senha na memória." Verifique com `ulimit -l`; o padrão de 8 MiB basta.
-9. **Checagem de destino não é atômica (item 2.2 da revisão, pendente).** A
-   checagem de existência do destino acontece antes da gravação. Se alguém criar
-   o arquivo nesse intervalo, a troca final o substitui sem aviso.
-10. **Não há trava de operação no Go (item 2.3 da revisão, pendente).** A checagem
-    de "ocupado" existe só no QML. Uma senha nova enviada durante outra operação
-    pode começar outra operação em paralelo.
+8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz o app recusar a
+   abertura, com a mensagem para verificar `ulimit -l`. O teste roda no início, mas
+   um limite que caia durante a execução ainda derruba o processo (pânico do
+   memguard, capturado só na troca de senha). O padrão de 8 MiB basta.
+9. **Sem hard link, a checagem de destino volta a ser uma corrida.** Em sistemas
+   sem `link(2)` (FAT, exFAT), sem sobrescrita o app checa a existência e depois
+   faz rename. Se alguém criar o arquivo nesse intervalo, ele é substituído.
+   Em ext4, btrfs, xfs e outros com hard link, a proteção é atômica (`publish`).
+10. **Operação não é cancelável nem esperada no fechamento.** O app recusa fechar
+    durante uma operação (QML e Go com `busy`). `bridge.Close` não espera a
+    goroutine, porque isso travaria: ela precisa da thread principal.
 
 ## Testes
 

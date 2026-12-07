@@ -56,6 +56,10 @@ var errNotLocal = errors.New("apenas arquivos locais são suportados")
 type bridge struct {
 	props   *qml.QQmlPropertyMap
 	pending *memguard.LockedBuffer // senha recebida do QML, aguardando "op"
+	// busy é true enquanto uma operação roda em goroutine. Só é lido e escrito na thread
+	// principal do Qt, então não precisa de trava. Impede duas operações ao mesmo tempo
+	// (item 2.3 da revisão), mesmo se o QML for burlado.
+	busy bool
 }
 
 // newBridge cria a ponte e publica o estado inicial.
@@ -131,10 +135,11 @@ func (b *bridge) receivePassphrase(s string) {
 	// Limpa a cópia do QML/mapa antes de qualquer outra coisa.
 	b.props.Insert(keyPass, qt.NewQVariant14(""))
 
-	raw := []byte(s)
-	buf := memguard.NewBufferFromBytes(raw)
-	if buf.Size() == 0 {
-		memguard.WipeBytes(raw)
+	buf, err := protectPassphrase([]byte(s))
+	if err != nil {
+		// O memguard fez Purge antes do pânico: a senha pendente antiga, se houver, já foi
+		// destruída. Só descartamos o ponteiro, sem chamar Destroy de novo.
+		b.pending = nil
 		b.setStatus(false, "error", "Não foi possível proteger a senha na memória.")
 		return
 	}
@@ -160,12 +165,20 @@ func (b *bridge) receivePassphrase(s string) {
 //
 // A senha é destruída no fim da goroutine, com sucesso ou com erro.
 //
-// Limite: o Go não checa se já existe uma operação em andamento. A checagem de
-// "ocupado" existe só no QML. No Go ela ainda não existe (item 2.3 da revisão,
-// pendente). Na prática, uma segunda operação sem senha nova falha com
-// "Digite a senha". Mas se chegar uma senha nova durante outra operação, nada
-// no Go impede que as duas rodem ao mesmo tempo.
+// Trava: b.busy impede duas operações ao mesmo tempo. Só o Go decide isso; o QML
+// desabilita os botões, mas não é a garantia.
+//
+// Limite: Close não espera a goroutine terminar. Esperar com sync.WaitGroup
+// travaria: a goroutine precisa da thread principal (mainthread.Wait), e Close
+// roda nela. O app só fecha quando não há operação (QML recusa fechar), então o
+// caso fica coberto pela checagem de fechamento.
 func (b *bridge) startOperation(op string) {
+	if b.busy {
+		// Outra operação ainda usa a senha dela. A senha nova, se chegou, fica em
+		// pending até o usuário repetir a ação.
+		b.setStatus(true, "working", "Aguarde a operação atual terminar.")
+		return
+	}
 	pass := b.pending
 	b.pending = nil
 	if pass == nil {
@@ -195,6 +208,7 @@ func (b *bridge) startOperation(op string) {
 		Armored:   b.props.Value(keyArmored).ToBool(),
 	}
 
+	b.busy = true
 	b.setStatus(true, "working", "Processando…")
 
 	// A goroutine usa a senha e a destrói no fim. Para mexer no Qt, volta à thread principal.
@@ -208,6 +222,7 @@ func (b *bridge) startOperation(op string) {
 		pass.Destroy()
 
 		mainthread.Wait(func() {
+			b.busy = false
 			if opErr != nil {
 				b.setStatus(false, "error", describe(opErr))
 				return

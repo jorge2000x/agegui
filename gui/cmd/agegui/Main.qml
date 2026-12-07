@@ -47,9 +47,23 @@ Kirigami.ApplicationWindow {
     // Erro de formulário vindo do próprio QML (ex.: Enter com arquivo não escolhido).
     property string formError: ""
 
+    // Opções ficam aqui, e não na página, porque a página é recriada ao trocar de aba.
+    // Antes, o checkbox voltava desmarcado enquanto o Go mantinha o valor antigo, e
+    // "Sobrescrever" podia sobrescrever sem o usuário ver. Agora o valor vai ao Go sempre
+    // que muda, e a tela sempre mostra o valor que o Go tem.
+    property bool overwrite: false
+    property bool armored: false
+    onOverwriteChanged: bridge.overwrite = overwrite
+    onArmoredChanged: bridge.armored = armored
+
     // Só para mostrar o nome do arquivo. O caminho completo vai ao Go por bridge.src e bridge.dst.
+    // Se a URL tiver um % inválido, decodeURIComponent lança erro: nesse caso mostramos o texto cru.
     function baseName(u) {
-        return decodeURIComponent(String(u)).split("/").pop();
+        try {
+            return decodeURIComponent(String(u)).split("/").pop();
+        } catch (e) {
+            return String(u).split("/").pop();
+        }
     }
 
     readonly property var pages: ({
@@ -198,14 +212,20 @@ Kirigami.ApplicationWindow {
 
             // Limpa só as senhas. Os arquivos escolhidos continuam, porque o usuário
             // pode ter voltado de outra página sem querer.
+            // gc() pede ao QML que libere objetos sem referência. Não apaga o texto que
+            // já foi copiado, mas encurta o tempo em que essas cópias ficam na memória.
             function clearPasswords() {
                 passField.clear();
                 confirmField.clear();
+                gc();
             }
 
             // Limpa tudo: senhas e a escolha de arquivos. Usado pela ação "Limpar campos".
+            // Não mexe em Sobrescrever e Saída em texto: são preferências, não dados.
             function clearAll() {
                 clearPasswords();
+                bridge.src = "";
+                bridge.dst = "";
                 window.srcSet = false;
                 window.dstSet = false;
                 window.srcName = "";
@@ -237,6 +257,7 @@ Kirigami.ApplicationWindow {
                 bridge.pass = passField.text;
                 passField.clear();
                 confirmField.clear();
+                gc();
                 // Escrever "" antes força o valueChanged mesmo se "op" tiver o mesmo valor.
                 bridge.op = "";
                 bridge.op = window.mode;
@@ -253,7 +274,7 @@ Kirigami.ApplicationWindow {
             }
 
             // Ação de página (aparece na barra do topo ou no menu de contexto).
-            actions.contextualActions: [
+            actions: [
                 Kirigami.Action {
                     text: "Limpar campos"
                     icon.name: "edit-clear-all"
@@ -295,7 +316,13 @@ Kirigami.ApplicationWindow {
                             checked: window.mode === "decrypt"
                             enabled: !window.busy
                             ButtonGroup.group: modeGroup
-                            onToggled: { if (checked) window.mode = "decrypt"; }
+                            onToggled: {
+                                if (!checked) return;
+                                window.mode = "decrypt";
+                                // O campo de confirmação some neste modo. Limpa para não
+                                // deixar a senha antiga escondida nele.
+                                confirmField.clear();
+                            }
                         }
                     }
 
@@ -344,17 +371,18 @@ Kirigami.ApplicationWindow {
                     // Sobrescrever apaga o conteúdo antigo do destino. O HIG pede que
                     // a consequência seja dita antes, por isso o aviso aparece junto.
                     ColumnLayout {
+                        Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
 
                         CheckBox {
-                            id: overwriteCheck
                             text: "So&brescrever o destino se ele já existir"
                             enabled: !window.busy
-                            onToggled: bridge.overwrite = checked
+                            checked: window.overwrite
+                            onToggled: window.overwrite = checked
                         }
                         Kirigami.InlineMessage {
                             Layout.fillWidth: true
-                            visible: overwriteCheck.checked
+                            visible: window.overwrite
                             type: Kirigami.MessageType.Warning
                             text: "O conteúdo atual do destino será substituído."
                         }
@@ -366,7 +394,8 @@ Kirigami.ApplicationWindow {
                         text: "&Gerar saída em texto"
                         enabled: !window.busy
                         visible: window.mode === "encrypt"
-                        onToggled: bridge.armored = checked
+                        checked: window.armored
+                        onToggled: window.armored = checked
                     }
 
                     Kirigami.Separator {
@@ -379,6 +408,8 @@ Kirigami.ApplicationWindow {
                         id: passField
                         Kirigami.FormData.label: "Senha:"
                         Layout.fillWidth: true
+                        // Pede ao teclado virtual e ao corretor para não guardar nem sugerir a senha.
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                         enabled: !window.busy
                         onAccepted: {
                             if (window.mode === "encrypt") confirmField.forceActiveFocus();
@@ -391,6 +422,7 @@ Kirigami.ApplicationWindow {
                         id: confirmField
                         Kirigami.FormData.label: "Confirme a senha:"
                         Layout.fillWidth: true
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                         visible: window.mode === "encrypt"
                         enabled: !window.busy
                         onAccepted: page.run()
