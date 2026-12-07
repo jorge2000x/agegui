@@ -236,8 +236,8 @@ Kirigami.ApplicationWindow {
             // Envio. Chamado pelo botão, Enter e Ctrl+Enter. Se o formulário não está
             // pronto, explica o que falta, sem entregar nada ao Go.
             //
-            // Lê a senha UMA vez, entrega ao Go e limpa os campos na mesma função.
-            // O Go move a senha para memória travada e limpa a chave "pass" do mapa.
+            // Lê a senha UMA vez, define a operação e entrega ao Go, limpando os campos na mesma função.
+            // O Go limpa a chave "pass", protege a senha em memória travada e inicia a operação.
             //
             // Limite: o QML e o Qt guardam cópias da senha que não podemos zerar.
             // Elas estão descritas em SECURITY.md.
@@ -253,14 +253,12 @@ Kirigami.ApplicationWindow {
                     return;
                 }
                 if (!canRun) return; // a mensagem de validação já está na tela
-                // Entrega a senha ao Go e limpa os campos logo depois.
+                // Define a operação antes da senha; a escrita de "pass" dispara o Go imediatamente.
+                bridge.op = window.mode;
                 bridge.pass = passField.text;
                 passField.clear();
                 confirmField.clear();
                 gc();
-                // Escrever "" antes força o valueChanged mesmo se "op" tiver o mesmo valor.
-                bridge.op = "";
-                bridge.op = window.mode;
             }
 
             // Foco inicial no primeiro controle útil (HIG: o foco padrão deve fazer sentido).
