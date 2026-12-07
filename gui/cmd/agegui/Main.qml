@@ -282,12 +282,16 @@ Kirigami.ApplicationWindow {
                 }
             ]
 
-            ColumnLayout {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: parent.top
-                anchors.topMargin: Kirigami.Units.largeSpacing
-                width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
-                spacing: Kirigami.Units.largeSpacing
+            Item {
+                implicitHeight: mainCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+
+                ColumnLayout {
+                    id: mainCol
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: Kirigami.Units.largeSpacing
+                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
+                    spacing: Kirigami.Units.largeSpacing
 
                 // Rótulos à esquerda, seções com título. Em janela estreita,
                 // o FormLayout empilha os rótulos sozinho.
@@ -458,6 +462,7 @@ Kirigami.ApplicationWindow {
                     type: (page.inputError !== "" || window.formError !== "" || window.opState === "error")
                           ? Kirigami.MessageType.Error
                           : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
+                }
                 }
             }
         }
