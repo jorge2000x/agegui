@@ -4,24 +4,31 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 
-// Janela principal. Segue o KDE HIG nos pontos que este app usa:
-//   - navegação lateral (GlobalDrawer) com atalhos de teclado padrão (Ctrl+Q, Ctrl+1...);
-//   - formulário com seções e rótulos visíveis (Kirigami.FormLayout), não só placeholder;
-//   - uma ação primária destacada (highlighted), e o botão de cancelar/limpar separado;
-//   - mensagens de estado em Kirigami.InlineMessage, com cor e ícone pelo tipo;
-//   - páginas que ainda não existem dizem o que virá, em vez de tela vazia.
+// Janela principal, seguindo o KDE HIG (Kirigami).
+//
+// Decisões e por quê:
+//   - Três destinos: barra de abas (Kirigami.NavigationTabBar), e não o menu lateral.
+//     O HIG recomenda a barra para até cinco destinos. Fica no topo (desktop).
+//   - Sobre fica no menu hambúrguer. Sair não fica no menu: o HIG manda usar o atalho
+//     padrão (StandardKey.Quit).
+//   - Validação antes do envio: o botão fica desabilitado e a mensagem explica o motivo.
+//     Erro só depois do clique é o que o HIG chama de evitável.
+//   - Cada rótulo aparece uma vez por janela e tem acelerador (&) único. Leitores de
+//     tela e o Alt+letra dependem disso.
+//   - Mensagens em Kirigami.InlineMessage, com tipo e cor pelo estado. Não é texto solto.
 //
 // Por que tudo em um arquivo: o binário embute só Main.qml (go:embed). Para dividir
-// as páginas em arquivos, o embed precisaria incluir *.qml. As páginas ficam como
-// Component dentro deste arquivo.
+// as páginas, o embed precisaria incluir *.qml. As páginas ficam como Component.
 Kirigami.ApplicationWindow {
     id: window
-    width: 720
-    height: 540
-    minimumWidth: 360
-    minimumHeight: 420
+    // Tamanhos em múltiplos de gridUnit, como o HIG pede para elementos de tamanho fixo.
+    width: Kirigami.Units.gridUnit * 40
+    height: Kirigami.Units.gridUnit * 30
+    minimumWidth: Kirigami.Units.gridUnit * 20
+    minimumHeight: Kirigami.Units.gridUnit * 24
     visible: true
-    title: appName
+    // Título da janela = título da página atual, para ser distinto (HIG: título descritivo).
+    title: window.pageStack.currentItem ? window.pageStack.currentItem.title : appName
 
     // Estado vindo do Go (mapa "bridge"). Se a chave ainda não existir, usa o padrão.
     // "busy" é só leitura aqui: quem muda esse valor é o Go.
@@ -31,13 +38,13 @@ Kirigami.ApplicationWindow {
 
     // Estado compartilhado entre páginas. Nada aqui é senha: a senha só existe
     // dentro da página de criptografia e some quando o usuário sai dela.
-    property string mode: "encrypt" // "encrypt" ou "decrypt"
+    property string section: "encrypt" // "encrypt", "keys", "inspect" ou "about"
+    property string mode: "encrypt"    // "encrypt" ou "decrypt"
     property bool srcSet: false
     property bool dstSet: false
     property string srcName: ""
     property string dstName: ""
-    // Erro de formulário, detectado aqui antes de chamar o Go.
-    // Tem prioridade sobre a mensagem que vem do Go.
+    // Erro de formulário vindo do próprio QML (ex.: Enter com arquivo não escolhido).
     property string formError: ""
 
     // Só para mostrar o nome do arquivo. O caminho completo vai ao Go por bridge.src e bridge.dst.
@@ -45,19 +52,29 @@ Kirigami.ApplicationWindow {
         return decodeURIComponent(String(u)).split("/").pop();
     }
 
+    readonly property var pages: ({
+        "encrypt": encryptPage,
+        "keys": keysPage,
+        "inspect": inspectPage,
+        "about": aboutPage
+    })
+
     // Troca de página. Antes de sair, limpa as senhas da página atual, para que
     // elas não fiquem nos campos depois de o usuário mudar de tela.
     // Não troca nada enquanto o Go trabalha.
-    function showPage(component) {
+    function showPage(name) {
         if (window.busy) return;
+        if (name === window.section && pageStack.depth > 0) return;
         const cur = window.pageStack.currentItem;
         if (cur && cur.clearPasswords) cur.clearPasswords();
         window.formError = "";
-        window.pageStack.replace(component);
+        window.section = name;
+        window.pageStack.replace(window.pages[name]);
     }
 
     // Fechar a janela durante uma operação mataria o trabalho pela metade.
-    // Por isso o fechamento é recusado até o Go terminar. Quem fecha vê o aviso.
+    // Por isso o fechamento é recusado até o Go terminar. A explicação aparece
+    // na própria tela, sem diálogo (HIG: evite interromper o usuário).
     // Limite: é uma checagem só do QML. O Go não impede outras entradas (item 2.3).
     onClosing: function (close) {
         if (window.busy) {
@@ -89,54 +106,61 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Menu principal. Atalhos seguem o padrão do KDE (Ctrl+Q para sair, Ctrl+1..3 para
-    // as seções). Enquanto o Go trabalha, a navegação fica desligada.
-    globalDrawer: Kirigami.GlobalDrawer {
-        title: appName
+    // Barra de abas para os destinos principais. Os atalhos Ctrl+1..3 são os
+    // atalhos das próprias ações (o HIG pede modificador + alfanumérico).
+    header: Kirigami.NavigationTabBar {
         actions: [
             Kirigami.Action {
-                text: "Criptografar e descriptografar"
+                text: "Arquivos"
                 icon.name: "document-encrypt"
                 shortcut: "Ctrl+1"
+                checked: window.section === "encrypt"
                 enabled: !window.busy
-                onTriggered: window.showPage(encryptPage)
+                onTriggered: window.showPage("encrypt")
             },
             Kirigami.Action {
                 text: "Chaves"
                 icon.name: "dialog-password"
                 shortcut: "Ctrl+2"
+                checked: window.section === "keys"
                 enabled: !window.busy
-                onTriggered: window.showPage(keysPage)
+                onTriggered: window.showPage("keys")
             },
             Kirigami.Action {
-                text: "Inspecionar cabeçalho"
+                text: "Inspecionar"
                 icon.name: "document-properties"
                 shortcut: "Ctrl+3"
+                checked: window.section === "inspect"
                 enabled: !window.busy
-                onTriggered: window.showPage(inspectPage)
-            },
-            Kirigami.Action {
-                separator: true
-            },
+                onTriggered: window.showPage("inspect")
+            }
+        ]
+    }
+
+    // Menu hambúrguer com ações globais curtas. Não tem Sair: ver Shortcut abaixo.
+    globalDrawer: Kirigami.GlobalDrawer {
+        isMenu: true
+        actions: [
             Kirigami.Action {
                 text: "Sobre"
                 icon.name: "help-about"
                 enabled: !window.busy
-                onTriggered: window.showPage(aboutPage)
-            },
-            Kirigami.Action {
-                text: "Sair"
-                icon.name: "application-exit"
-                shortcut: "Ctrl+Q"
-                onTriggered: window.close()
+                onTriggered: window.showPage("about")
             }
         ]
+    }
+
+    // Sair pelo atalho padrão do sistema (Ctrl+Q, ou o que o KDE definir).
+    // Passa por closing, então não sai no meio de uma operação.
+    Shortcut {
+        sequence: StandardKey.Quit
+        onActivated: window.close()
     }
 
     pageStack.initialPage: encryptPage
 
     // ---------------------------------------------------------------
-    // Página: criptografar e descriptografar (a única com funções hoje)
+    // Página: criptografar e descriptografar
     // ---------------------------------------------------------------
     Component {
         id: encryptPage
@@ -144,7 +168,33 @@ Kirigami.ApplicationWindow {
         Kirigami.ScrollablePage {
             id: page
             objectName: "encrypt"
-            title: "Criptografar e descriptografar"
+            title: "Arquivos"
+
+            // Mesmo valor de agecrypt.MinPassphraseLength. Se mudar lá, mude aqui.
+            // Alternativa: expor a constante pelo Go. Não feito agora.
+            readonly property int minPassphraseLength: 12
+
+            // Comprimento em caracteres (não em unidades UTF-16), como o Go conta.
+            readonly property int passLength: Array.from(passField.text).length
+
+            // Erro de validação ao vivo. Ele bloqueia o botão e aparece na tela,
+            // antes do clique. O Go valida de novo; esta checagem só evita viagem inútil.
+            readonly property string inputError: {
+                if (window.mode === "encrypt" && passField.text.length > 0
+                        && passLength < minPassphraseLength)
+                    return "A senha precisa ter pelo menos " + minPassphraseLength + " caracteres.";
+                if (window.mode === "encrypt" && confirmField.text.length > 0
+                        && passField.text !== confirmField.text)
+                    return "As senhas não coincidem. Confira e digite a confirmação de novo.";
+                return "";
+            }
+
+            // Só libera o envio quando tudo está certo. Sem isso o botão fica desabilitado.
+            readonly property bool canRun: !window.busy
+                && window.srcSet && window.dstSet
+                && passField.text.length > 0
+                && inputError === ""
+                && (window.mode === "decrypt" || confirmField.text.length > 0)
 
             // Limpa só as senhas. Os arquivos escolhidos continuam, porque o usuário
             // pode ter voltado de outra página sem querer.
@@ -163,17 +213,14 @@ Kirigami.ApplicationWindow {
                 window.formError = "";
             }
 
+            // Envio. Chamado pelo botão, Enter e Ctrl+Enter. Se o formulário não está
+            // pronto, explica o que falta, sem entregar nada ao Go.
+            //
             // Lê a senha UMA vez, entrega ao Go e limpa os campos na mesma função.
             // O Go move a senha para memória travada e limpa a chave "pass" do mapa.
             //
             // Limite: o QML e o Qt guardam cópias da senha que não podemos zerar.
             // Elas estão descritas em SECURITY.md.
-            //
-            // Ordem das checagens: ocupado, origem e destino, senha vazia e confirmação.
-            // Se uma falhar, a função para antes de entregar a senha. Erro de validação
-            // não limpa os campos de senha.
-            // A confirmação só é pedida ao criptografar. Erro de digitação ao criptografar
-            // é irrecuperável, porque a senha é a única chave. Ao descriptografar, basta a senha.
             function run() {
                 window.formError = "";
                 if (window.busy) return;
@@ -185,12 +232,7 @@ Kirigami.ApplicationWindow {
                     window.formError = "Digite a senha.";
                     return;
                 }
-                if (window.mode === "encrypt" && passField.text !== confirmField.text) {
-                    window.formError = "As senhas não coincidem.";
-                    // Em divergência, limpa só a confirmação para o usuário repetir.
-                    confirmField.clear();
-                    return;
-                }
+                if (!canRun) return; // a mensagem de validação já está na tela
                 // Entrega a senha ao Go e limpa os campos logo depois.
                 bridge.pass = passField.text;
                 passField.clear();
@@ -200,13 +242,17 @@ Kirigami.ApplicationWindow {
                 bridge.op = window.mode;
             }
 
-            // Atalhos de teclado da página. Ctrl+Enter envia, sem precisar ir ao botão.
+            // Foco inicial no primeiro controle útil (HIG: o foco padrão deve fazer sentido).
+            Component.onCompleted: srcButton.forceActiveFocus()
+
+            // Ctrl+Enter envia de qualquer campo da página.
             Shortcut {
                 sequence: "Ctrl+Return"
-                enabled: !window.busy
+                enabled: page.canRun
                 onActivated: page.run()
             }
 
+            // Ação de página (aparece na barra do topo ou no menu de contexto).
             actions.contextualActions: [
                 Kirigami.Action {
                     text: "Limpar campos"
@@ -221,15 +267,16 @@ Kirigami.ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
                 anchors.topMargin: Kirigami.Units.largeSpacing
-                width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, 560)
+                width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
                 spacing: Kirigami.Units.largeSpacing
 
-                // Rótulos à esquerda, seções com título. Com janela estreita,
+                // Rótulos à esquerda, seções com título. Em janela estreita,
                 // o FormLayout empilha os rótulos sozinho.
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
 
-                    // Modo: criptografar ou descriptografar.
+                    // Modo. Radio buttons, porque "criptografar" e "descriptografar"
+                    // são estados não óbvios entre si (HIG: radio para opções exclusivas).
                     ButtonGroup { id: modeGroup }
 
                     RowLayout {
@@ -237,14 +284,14 @@ Kirigami.ApplicationWindow {
                         spacing: Kirigami.Units.largeSpacing
 
                         RadioButton {
-                            text: "Criptografar"
+                            text: "&Criptografar"
                             checked: window.mode === "encrypt"
                             enabled: !window.busy
                             ButtonGroup.group: modeGroup
                             onToggled: { if (checked) window.mode = "encrypt"; }
                         }
                         RadioButton {
-                            text: "Descriptografar"
+                            text: "&Descriptografar"
                             checked: window.mode === "decrypt"
                             enabled: !window.busy
                             ButtonGroup.group: modeGroup
@@ -262,7 +309,8 @@ Kirigami.ApplicationWindow {
                         spacing: Kirigami.Units.smallSpacing
 
                         Button {
-                            text: "Escolher…"
+                            id: srcButton
+                            text: "Escolher &origem…"
                             icon.name: "document-open"
                             enabled: !window.busy
                             onClicked: srcDialog.open()
@@ -280,7 +328,7 @@ Kirigami.ApplicationWindow {
                         spacing: Kirigami.Units.smallSpacing
 
                         Button {
-                            text: "Escolher…"
+                            text: "Escolher des&tino…"
                             icon.name: "document-save"
                             enabled: !window.busy
                             onClicked: dstDialog.open()
@@ -293,15 +341,29 @@ Kirigami.ApplicationWindow {
                         }
                     }
 
-                    CheckBox {
-                        text: "Sobrescrever o destino se ele já existir"
-                        enabled: !window.busy
-                        onToggled: bridge.overwrite = checked
+                    // Sobrescrever apaga o conteúdo antigo do destino. O HIG pede que
+                    // a consequência seja dita antes, por isso o aviso aparece junto.
+                    ColumnLayout {
+                        spacing: Kirigami.Units.smallSpacing
+
+                        CheckBox {
+                            id: overwriteCheck
+                            text: "So&brescrever o destino se ele já existir"
+                            enabled: !window.busy
+                            onToggled: bridge.overwrite = checked
+                        }
+                        Kirigami.InlineMessage {
+                            Layout.fillWidth: true
+                            visible: overwriteCheck.checked
+                            type: Kirigami.MessageType.Warning
+                            text: "O conteúdo atual do destino será substituído."
+                        }
                     }
 
-                    // Só faz sentido ao criptografar.
+                    // Só faz sentido ao criptografar. Texto em vez de "ASCII": o HIG pede
+                    // evitar siglas, e a saída é só texto.
                     CheckBox {
-                        text: "Saída em armadura ASCII (texto)"
+                        text: "&Gerar saída em texto"
                         enabled: !window.busy
                         visible: window.mode === "encrypt"
                         onToggled: bridge.armored = checked
@@ -312,7 +374,7 @@ Kirigami.ApplicationWindow {
                         Kirigami.FormData.label: "Senha"
                     }
 
-                    // Enter: ao criptografar, vai para a confirmação. Ao descriptografar, envia direto.
+                    // Enter: ao criptografar, vai para a confirmação. Ao descriptografar, envia.
                     Kirigami.PasswordField {
                         id: passField
                         Kirigami.FormData.label: "Senha:"
@@ -335,17 +397,16 @@ Kirigami.ApplicationWindow {
                     }
                 }
 
-                // Ação primária: destacada. O botão só fica ativo com origem e destino.
-                // A senha e a confirmação são checadas em run().
+                // Ação primária: destacada. Desabilitada até o formulário estar válido.
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
 
                     Button {
-                        text: window.mode === "encrypt" ? "Criptografar" : "Descriptografar"
+                        text: window.mode === "encrypt" ? "Criptografar a&rquivo" : "Descriptografar a&rquivo"
                         icon.name: window.mode === "encrypt" ? "document-encrypt" : "document-decrypt"
                         highlighted: true
-                        enabled: !window.busy && window.srcSet && window.dstSet
+                        enabled: page.canRun
                         onClicked: page.run()
                     }
                     BusyIndicator {
@@ -356,13 +417,15 @@ Kirigami.ApplicationWindow {
                     }
                 }
 
-                // Mensagem de estado: erro do formulário tem prioridade sobre a do Go.
-                // Tipo e cor seguem o estado (erro, sucesso ou informação).
+                // Uma mensagem por vez, por prioridade: validação ao vivo, depois erro do
+                // formulário, depois o resultado vindo do Go. Tipo e cor seguem a situação.
                 Kirigami.InlineMessage {
                     Layout.fillWidth: true
                     visible: text.length > 0
-                    text: window.formError !== "" ? window.formError : window.message
-                    type: (window.formError !== "" || window.opState === "error")
+                    text: page.inputError !== ""
+                          ? page.inputError
+                          : (window.formError !== "" ? window.formError : window.message)
+                    type: (page.inputError !== "" || window.formError !== "" || window.opState === "error")
                           ? Kirigami.MessageType.Error
                           : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
                 }
@@ -371,8 +434,9 @@ Kirigami.ApplicationWindow {
     }
 
     // ---------------------------------------------------------------
-    // Páginas ainda não implementadas. Cada uma explica o que virá.
-    // Os atalhos e as entradas do menu já existem, para o layout não mudar depois.
+    // Páginas ainda não implementadas. Cada uma diz o que virá (HIG: placeholder
+    // com explicação, em vez de tela vazia). Os destinos já existem, então a
+    // navegação não muda quando as funções chegarem.
     // ---------------------------------------------------------------
     Component {
         id: keysPage
@@ -396,7 +460,7 @@ Kirigami.ApplicationWindow {
 
         Kirigami.Page {
             objectName: "inspect"
-            title: "Inspecionar cabeçalho"
+            title: "Inspecionar"
 
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
