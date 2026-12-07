@@ -2,7 +2,7 @@ name: builder
 
 on:
   push:
-    branches: [main, gui-skeleton]
+    branches: [main, gui-skeleton, feature/chaves-age]
   pull_request:
   workflow_dispatch:
 
