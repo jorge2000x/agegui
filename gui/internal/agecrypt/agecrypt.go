@@ -179,21 +179,43 @@ type readerOnly struct{ io.Reader }
 //
 // scryptSem limita a uma derivação por vez. O custo vem de encryptWorkFactor.
 func EncryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, armored bool) error {
-	b, err := passphraseBytes(pass, true)
+	return withScrypt(pass, true, func(password string) error {
+		recipient, err := age.NewScryptRecipient(password)
+		if err != nil {
+			return fmt.Errorf("configurando destinatário: %w", err)
+		}
+		recipient.SetWorkFactor(encryptWorkFactor)
+		return encryptWith(dst, src, []age.Recipient{recipient}, armored)
+	})
+}
+
+// withScrypt é o único lugar que toca a senha antes do age. Faz três coisas, na
+// mesma ordem para criptografia e descriptografia:
+//  1. valida a senha (regras de criação só ao criptografar);
+//  2. pega o semáforo do scrypt, para uma derivação por vez;
+//  3. entrega a senha como string a use, e mantém pass vivo até use terminar.
+//
+// Por que um helper: a sequência estava copiada em EncryptStream e DecryptStream.
+// Uma mudança de ordem em uma das cópias passaria despercebida. Agora a
+// auditoria da proteção (semáforo e KeepAlive) é feita uma vez.
+//
+// Por que KeepAlive no defer: o buffer precisa estar vivo enquanto a string
+// aponta para ele. Com KeepAlive logo após NewScryptRecipient, a string usada
+// depois (no SetWorkFactor ou na cifra) ficaria sem o buffer garantido.
+//
+// Alternativa rejeitada: passar o buffer para cada função sem helper. Mais
+// código repetido e mais lugares para esquecer o semáforo.
+func withScrypt(pass *memguard.LockedBuffer, encrypting bool, use func(password string) error) error {
+	b, err := passphraseBytes(pass, encrypting)
 	if err != nil {
 		return err
 	}
 
 	scryptSem <- struct{}{}
 	defer func() { <-scryptSem }()
+	defer runtime.KeepAlive(pass)
 
-	recipient, err := age.NewScryptRecipient(passString(b))
-	runtime.KeepAlive(pass)
-	if err != nil {
-		return fmt.Errorf("configurando destinatário: %w", err)
-	}
-	recipient.SetWorkFactor(encryptWorkFactor)
-	return encryptWith(dst, src, []age.Recipient{recipient}, armored)
+	return use(passString(b))
 }
 
 // encryptWith é o núcleo da criptografia: serve à senha e às chaves públicas.
@@ -244,30 +266,23 @@ func encryptWith(dst io.Writer, src io.Reader, rs []age.Recipient, armored bool)
 // O teto de custo é maxDecryptWorkFactor. Erros de E/S e erros de senha ou
 // arquivo são separados por decryptFailure.
 func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) error {
-	b, err := passphraseBytes(pass, false)
-	if err != nil {
-		return err
-	}
-
-	scryptSem <- struct{}{}
-	defer func() { <-scryptSem }()
-
-	identity, err := age.NewScryptIdentity(passString(b))
-	runtime.KeepAlive(pass)
-	if err != nil {
-		return fmt.Errorf("configurando identidade: %w", err)
-	}
-	identity.SetMaxWorkFactor(maxDecryptWorkFactor)
-
-	// Com senha, "nenhuma identidade casou" significa senha errada. Por isso a
-	// troca é ErrDecrypt, a mesma mensagem genérica de qualquer outra falha.
-	if err := decryptCore(dst, src, []age.Identity{identity}); err != nil {
-		if errors.Is(err, errNoMatch) {
-			return ErrDecrypt
+	return withScrypt(pass, false, func(password string) error {
+		identity, err := age.NewScryptIdentity(password)
+		if err != nil {
+			return fmt.Errorf("configurando identidade: %w", err)
 		}
-		return err
-	}
-	return nil
+		identity.SetMaxWorkFactor(maxDecryptWorkFactor)
+
+		// Com senha, "nenhuma identidade casou" significa senha errada. Por isso a
+		// troca é ErrDecrypt, a mesma mensagem genérica de qualquer outra falha.
+		if err := decryptCore(dst, src, []age.Identity{identity}); err != nil {
+			if errors.Is(err, errNoMatch) {
+				return ErrDecrypt
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 // DecryptWithIdentities descriptografa src com chaves privadas (AGE-SECRET-KEY-1

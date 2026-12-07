@@ -180,11 +180,11 @@ func (b *bridge) handlePassphrase(s string) {
 // startOperation começa a criptografia ou a descriptografia com senha.
 //
 // A senha já chega protegida (memguard.LockedBuffer) e é destruída em todos os
-// caminhos: erro de validação ou término da goroutine.
+// caminhos: erro de validação, ou fim do trabalho dentro de runAsync.
 //
-// Por que goroutine? A operação pode demorar. Rodar na thread do Qt travaria
-// a janela. Por que mainthread.Wait? Objetos Qt só podem ser mexidos na thread
-// principal.
+// Por que runAsync: a operação pode demorar, e rodá-la na thread do Qt travaria
+// a janela. runAsync é o único caminho assíncrono do bridge, então o padrão de
+// goroutine e mainthread.Wait fica em um lugar só.
 func (b *bridge) startOperation(pass *memguard.LockedBuffer) {
 	if pass == nil {
 		b.setStatus(false, "error", "Digite a senha antes de continuar.")
@@ -204,32 +204,22 @@ func (b *bridge) startOperation(pass *memguard.LockedBuffer) {
 		return
 	}
 
-	b.busy = true
-	b.setStatus(true, "working", "Processando…")
-
-	// A goroutine usa a senha e a destrói no fim. Para mexer no Qt, volta à thread principal.
-	go func() {
-		var opErr error
+	// O trabalho roda por runAsync: goroutine fora do Qt, resultado de volta na
+	// thread principal. A senha é destruída dentro do trabalho, antes de o
+	// resultado voltar, então ela nunca sobrevive à operação.
+	b.runAsync(func() (outcome, error) {
+		defer pass.Destroy()
 		if op == "encrypt" {
-			opErr = service.EncryptFile(src, dst, pass, opts)
-		} else {
-			opErr = service.DecryptFile(src, dst, pass, opts)
+			if err := service.EncryptFile(src, dst, pass, opts); err != nil {
+				return outcome{}, err
+			}
+			return outcome{msg: "Criptografado: " + filepath.Base(dst)}, nil
 		}
-		pass.Destroy()
-
-		mainthread.Wait(func() {
-			b.busy = false
-			if opErr != nil {
-				b.setStatus(false, "error", describe(opErr))
-				return
-			}
-			verb := "Criptografado"
-			if op == "decrypt" {
-				verb = "Descriptografado"
-			}
-			b.setStatus(false, "ok", fmt.Sprintf("%s: %s", verb, filepath.Base(dst)))
-		})
-	}()
+		if err := service.DecryptFile(src, dst, pass, opts); err != nil {
+			return outcome{}, err
+		}
+		return outcome{msg: "Descriptografado: " + filepath.Base(dst)}, nil
+	})
 }
 
 // outcome é o resultado de uma operação de chaves, levado de volta à thread do Qt.
