@@ -22,8 +22,9 @@ import (
 //   - QML escreve: src, dst, overwrite, armored, pass e op.
 //   - Go escreve: busy, state e message.
 //
-// A senha vem numa única escrita de "pass". O Go a guarda em memória protegida e
-// limpa a chave logo em seguida. Depois disso, o QML escreve "op" para começar.
+// A operação vai em "op" (antes da senha) e a senha vem numa única escrita de
+// "pass". O Go limpa a chave "pass" logo em seguida, protege a senha e inicia
+// a operação na hora, sem guardar senha pendente entre chamadas.
 const (
 	keySrc       = "src"
 	keyDst       = "dst"
@@ -51,38 +52,26 @@ var errNotLocal = errors.New("apenas arquivos locais são suportados")
 //
 // Campos:
 //   - props: o mapa que o QML enxerga como "bridge".
-//   - pending: a senha recebida, esperando a escrita de "op". Fica em memória
-//     protegida (memguard) e é usada uma única vez.
+//   - busy: true enquanto uma operação roda em goroutine. Só é lido e escrito na
+//     thread principal do Qt, então não precisa de trava. Impede duas operações
+//     ao mesmo tempo, mesmo se o QML for burlado.
 type bridge struct {
-	props   *qml.QQmlPropertyMap
-	pending *memguard.LockedBuffer // senha recebida do QML, aguardando "op"
-	// busy é true enquanto uma operação roda em goroutine. Só é lido e escrito na thread
-	// principal do Qt, então não precisa de trava. Impede duas operações ao mesmo tempo
-	// (item 2.3 da revisão), mesmo se o QML for burlado.
-	busy bool
+	props *qml.QQmlPropertyMap
+	busy  bool
 }
 
 // newBridge cria a ponte e publica o estado inicial.
 //
-// Define overwrite e armored como false, para que as chaves existam desde o
-// começo. Liga onValueChanged: a partir daqui, cada escrita do QML chega ao Go.
+// Define op, overwrite e armored para que as chaves existam desde o começo.
+// Liga onValueChanged: a partir daqui, cada escrita do QML chega ao Go.
 func newBridge() *bridge {
 	b := &bridge{props: qml.NewQQmlPropertyMap()}
 	b.setStatus(false, "idle", "")
+	b.props.Insert(keyOp, qt.NewQVariant14("encrypt"))
 	b.props.Insert(keyOverwrite, qt.NewQVariant8(false))
 	b.props.Insert(keyArmored, qt.NewQVariant8(false))
 	b.props.OnValueChanged(b.onValueChanged)
 	return b
-}
-
-// Close destrói a senha pendente, se houver.
-//
-// Chamado por main ao sair. Ver a nota sobre os.Exit em main.
-func (b *bridge) Close() {
-	if b.pending != nil {
-		b.pending.Destroy()
-		b.pending = nil
-	}
 }
 
 // setStatus publica o estado para o QML (busy, state e message).
@@ -96,95 +85,60 @@ func (b *bridge) setStatus(busy bool, state, message string) {
 
 // onValueChanged roda na thread principal do Qt, sempre que o QML escreve uma chave.
 //
-// Só duas chaves importam para o Go: "pass" e "op". As outras o Go lê na hora
-// de rodar a operação.
+// Apenas "pass" dispara ação imediata. As demais chaves ("op", "src", "dst",
+// "overwrite", "armored") são lidas na hora de iniciar a operação.
 func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
-	switch key {
-	case keyPass:
-		// Uma única leitura: cada ToString cria uma cópia que não podemos zerar.
-		s := value.ToString()
-		if s == "" {
-			return // limpeza feita por nós mesmos; não reentrar
-		}
-		b.receivePassphrase(s)
-	case keyOp:
-		op := value.ToString()
-		if op == "" {
-			return // escrita vazia usada para forçar a próxima mudança de "op"
-		}
-		b.startOperation(op)
+	if key != keyPass {
+		return
 	}
+	// Uma única leitura: cada ToString cria uma cópia que não podemos zerar.
+	s := value.ToString()
+	if s == "" {
+		return // limpeza feita por nós mesmos; não reentrar
+	}
+	b.handlePassphrase(s)
 }
 
-// receivePassphrase move a senha para memória protegida e limpa a chave "pass".
+// handlePassphrase limpa a chave "pass", protege a senha em memória travada e
+// inicia a operação imediatamente.
 //
-// A chave é limpa primeiro, antes de qualquer outra coisa. Assim a cópia do
-// mapa some mesmo se a proteção falhar.
-//
-// memguard.NewBufferFromBytes zera o []byte de origem depois de copiar. Se a
-// proteção falha, ele não zera, então zeramos aqui (WipeBytes).
-//
-// Se a proteção falhar, a senha nova é descartada e o estado vira erro. Uma
-// senha pendente antiga, se houver, continua guardada. Se der certo, a senha
-// pendente antiga é destruída antes de guardar a nova.
+// A chave é limpa primeiro, antes de qualquer outra coisa. Se já houver outra
+// operação em andamento (b.busy), a senha é descartada sem ser guardada.
 //
 // Limite: a string s não é zerada. O coletor de lixo do Go pode deixá-la na
 // memória por algum tempo. Essa é uma cópia que o Go não controla. A única
 // cópia que o Go controla é a do memguard.
-func (b *bridge) receivePassphrase(s string) {
+func (b *bridge) handlePassphrase(s string) {
 	// Limpa a cópia do QML/mapa antes de qualquer outra coisa.
 	b.props.Insert(keyPass, qt.NewQVariant14(""))
 
-	buf, err := protectPassphrase([]byte(s))
+	if b.busy {
+		b.setStatus(true, "working", "Aguarde a operação atual terminar.")
+		return
+	}
+
+	pass, err := protectPassphrase([]byte(s))
 	if err != nil {
-		// O memguard fez Purge antes do pânico: a senha pendente antiga, se houver, já foi
-		// destruída. Só descartamos o ponteiro, sem chamar Destroy de novo.
-		b.pending = nil
 		b.setStatus(false, "error", "Não foi possível proteger a senha na memória.")
 		return
 	}
-	if b.pending != nil {
-		b.pending.Destroy()
-	}
-	b.pending = buf
+	b.startOperation(pass)
 }
 
 // startOperation começa a criptografia ou a descriptografia pedida pelo QML.
 //
-// Passos:
-//  1. Pega a senha pendente e a tira de b.pending. Assim ela serve para uma só operação.
-//  2. Valida a senha, a operação e os caminhos. Em erro, destrói a senha.
-//  3. Lê os caminhos e as opções na thread principal, onde o Qt pode ser lido.
-//  4. Marca o estado como "working" e roda o trabalho numa goroutine.
-//  5. A goroutine faz o trabalho, destrói a senha e volta à thread principal
-//     (mainthread.Wait) para atualizar o estado.
+// A senha já chega protegida (memguard.LockedBuffer) e é destruída em todos os
+// caminhos: erro de validação ou término da goroutine.
 //
 // Por que goroutine? A operação pode demorar. Rodar na thread do Qt travaria
 // a janela. Por que mainthread.Wait? Objetos Qt só podem ser mexidos na thread
 // principal.
-//
-// A senha é destruída no fim da goroutine, com sucesso ou com erro.
-//
-// Trava: b.busy impede duas operações ao mesmo tempo. Só o Go decide isso; o QML
-// desabilita os botões, mas não é a garantia.
-//
-// Limite: Close não espera a goroutine terminar. Esperar com sync.WaitGroup
-// travaria: a goroutine precisa da thread principal (mainthread.Wait), e Close
-// roda nela. O app só fecha quando não há operação (QML recusa fechar), então o
-// caso fica coberto pela checagem de fechamento.
-func (b *bridge) startOperation(op string) {
-	if b.busy {
-		// Outra operação ainda usa a senha dela. A senha nova, se chegou, fica em
-		// pending até o usuário repetir a ação.
-		b.setStatus(true, "working", "Aguarde a operação atual terminar.")
-		return
-	}
-	pass := b.pending
-	b.pending = nil
+func (b *bridge) startOperation(pass *memguard.LockedBuffer) {
 	if pass == nil {
 		b.setStatus(false, "error", "Digite a senha antes de continuar.")
 		return
 	}
+	op := b.props.Value(keyOp).ToString()
 	if op != "encrypt" && op != "decrypt" {
 		pass.Destroy()
 		b.setStatus(false, "error", "Operação desconhecida.")
@@ -251,6 +205,7 @@ func toLocalPath(s string) (string, error) {
 		return "", nil
 	}
 	u := qt.QUrl_FromUserInput(s)
+	defer u.Delete()
 	if !u.IsLocalFile() {
 		return "", errNotLocal
 	}
