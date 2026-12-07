@@ -1,7 +1,11 @@
 # Segurança no tratamento de senhas
 
-Este documento resume as práticas aplicadas em `internal/secmem` e
-`internal/agecrypt`, o que elas garantem e o que **não** garantem.
+Este documento resume as práticas aplicadas em `internal/agecrypt`,
+`internal/service` e `cmd/agegui`, o que elas garantem e o que **não** garantem.
+
+A memória protegida usa a biblioteca **memguard**. A implementação própria
+anterior (`internal/secmem`) foi removida desta versão; ela continua na branch
+`secmem-antigo`, para referência.
 
 ## Fontes consultadas
 
@@ -15,8 +19,8 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
   e impedir leitura da memória por outros processos (dumpable/ptrace).
   <https://www.iitk.ac.in/LDP/HOWTO/Secure-Programs-HOWTO/protect-secrets.html>
 - memguard (awnumar), biblioteca Go para memória protegida: alocação fora do
-  runtime, mlock, páginas de guarda, criptografia em memória, zeragem.
-  <https://www.github.com/awnumar/memguard>
+  heap do Go, mlock, zeragem, desativação de core dumps e limpeza ao sair por
+  sinal. <https://github.com/awnumar/memguard>
 - OWASP Secrets Management Cheat Sheet (princípios gerais: mínimo de cópias,
   tempo de vida curto).
   <https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html>
@@ -25,32 +29,61 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
 
 | Prática | Onde |
 |---|---|
-| Senha fora do heap do Go (mmap), não movida pelo runtime | `secmem.New` |
-| `mlock`: senha não vai para o swap; falha fechada se não conseguir | `secmem.New` (`ErrNotLocked`) |
-| Páginas de guarda (PROT_NONE) antes e depois do buffer | `secmem.New` |
-| Zeragem antes de liberar (`clear`), inclusive padding da página | `secmem.Buffer.Destroy` |
-| Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `secmem.FromBytes`, `bridge.go` (`startOperation`) |
+| Senha fora do heap do Go, em memória travada (mlock; sem swap) | `memguard.NewBufferFromBytes` (`cmd/agegui/bridge.go`, `receivePassphrase`) |
+| Travamento de memória testado antes da janela abrir; sem ele o app não abre | `checkLockedMemory` (`cmd/agegui/memlock.go`), `cmd/agegui/main.go` |
+| Pânico do memguard ao travar memória em tempo de execução vira erro, e a senha não é guardada | `protectPassphrase` (`cmd/agegui/memlock.go`), `receivePassphrase` |
+| Uma operação por vez, checada no Go (não só no QML) | `bridge.busy` (`cmd/agegui/bridge.go`) |
+| Limpeza das senhas ao sair, também pelos caminhos de erro | `defer memguard.Purge()`, `memguard.SafeExit` (`main.go`) |
+| Senha congelada (somente leitura) depois de criada | `NewBufferFromBytes` (já congela) |
+| Zeragem do buffer ao destruir | `LockedBuffer.Destroy` |
+| Zeragem do `[]byte` de origem quando a proteção falha | `receivePassphrase` (`memguard.WipeBytes`) |
+| Zeragem dos buffers de E/S usados nos fluxos | `EncryptStream`, `DecryptStream` (`memguard.WipeBytes`) |
+| Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `cmd/agegui/bridge.go` (`startOperation`), `internal/service`, `internal/agecrypt` |
 | Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
-| Sem core dumps (`RLIMIT_CORE = 0`) | `secmem.Harden` |
-| Páginas do segredo excluídas de core dumps, inclusive via pipe (`MADV_DONTDUMP`) | `secmem_linux.go` |
-| Processos filhos recebem páginas zeradas após fork (`MADV_WIPEONFORK`) | `secmem_linux.go` |
-| Processo não legível por ptrace/`/proc` de outros processos (`PR_SET_DUMPABLE = 0`) | `secmem_linux.go` |
-| Páginas travadas zeradas pelo kernel ao término do processo (`MADV_ZERO_WIRED_PAGES`) | `secmem_darwin.go` |
-| Harden chamado no início da GUI, antes de qualquer senha | `main.go` |
-| Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt` |
-| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `qml/Main.qml` (`run`), `bridge.go` (`receivePassphrase`) |
-| Senha guardada em memória travada (`secmem`) enquanto aguarda a operação, depois destruída | `bridge.go` (`pending`, `startOperation`) |
-| Senha de confirmação comparada no QML; nunca exibida nem registrada | `qml/Main.qml` |
+| Sem core dumps (`RLIMIT_CORE = 0`) | `memguard`, na inicialização do pacote |
+| Páginas do segredo excluídas de core dumps (`MADV_DONTDUMP`) | `memguard` (via `memcall`, só Linux) |
+| Processo não legível por ptrace nem por `/proc/<pid>/mem` (`PR_SET_DUMPABLE = 0`) | `cmd/agegui/harden_linux.go` |
+| Harden chamado no início da GUI, antes de qualquer senha; falha encerra o app | `cmd/agegui/main.go` |
+| Ctrl+C e SIGTERM: remove temporários e encerra (memguard limpa as senhas ao sair) | `memguard.CatchSignal` (`cmd/agegui/main.go`), `service.RemoveActiveTemps` |
+| Mensagens de erro sem a senha; erros de descriptografia genéricos | `agecrypt`, `cmd/agegui/bridge.go` (`describe`) |
+| Senha da GUI entregue ao Go uma única vez; campo limpo na mesma chamada | `cmd/agegui/Main.qml` (`run`), `cmd/agegui/bridge.go` (`receivePassphrase`) |
+| Senha de confirmação comparada no QML; nunca exibida nem registrada | `cmd/agegui/Main.qml` |
 | Campo com `echoMode` de senha, sem sugestão de texto nem autocorreção | `Kirigami.PasswordField` |
-| Arquivo de saída escrito em temporário no mesmo diretório e renomeado (sem saída parcial) | `internal/service` |
+| Arquivo de saída escrito em temporário no mesmo diretório (permissão 0600) e trocado de forma atômica; sem saída parcial | `internal/service` (`renameio.TempFile`, `CloseAtomicallyReplace`) |
+| Sem sobrescrever, o destino é criado com `link(2)`, que falha se ele já existir (fecha a corrida de checagem e troca) | `internal/service` (`publish`) |
+| Origem é aberta antes e conferida pelo arquivo aberto (fstat), não pelo caminho | `internal/service` (`transform`) |
+| Temporário removido em erro, cancelamento ou sinal | `internal/service` (`Cleanup`, `RemoveActiveTemps`) |
 | Descriptografia não substitui o destino existente sem confirmação explícita | `internal/service` (`ErrExists`, `Options.Overwrite`) |
-| Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `bridge.go` |
-| Senha lida do QML uma única vez (uma cópia Go, não duas) | `bridge.go` (`onValueChanged`) |
-| Falha ao reabrir páginas para escrita não derruba o processo: o zeramento é pulado e a região é liberada | `secmem.Destroy`, `secmem.Wipe` (devolve erro) |
-| Rede de segurança: buffer coletado sem `Destroy` é liberado pelo GC | `secmem.New` (finalizer) |
+| Origem e destino iguais são recusados (não apaga a origem) | `internal/service` (`ErrSameFile`) |
+| Thread Qt recebe o resultado por `mainthread`; a operação roda em goroutine | `cmd/agegui/bridge.go` |
 | Erros de disco ou leitura não aparecem como "senha incorreta" | `agecrypt.decryptFailure` |
-| Só arquivos locais são aceitos; URLs remotas ou com host são recusadas | `internal/fileurl` |
-| Aplicativo encerra com erro se a interface QML não carregar | `main.go` |
+| Só arquivos locais são aceitos; host diferente de vazio ou `localhost` é recusado | `cmd/agegui/bridge.go` (`toLocalPath`) |
+| Interface QML embutida no binário, sem busca de arquivo no disco | `cmd/agegui/main.go` (`go:embed`) |
+| Aplicativo encerra com erro se a interface QML não carregar | `cmd/agegui/main.go` |
+
+## Diferenças em relação à implementação anterior (secmem)
+
+Esta seção lista o que mudou com a troca para o memguard. Os itens marcados
+como perdidos não são cobertos hoje.
+
+- **Mantido com outro mecanismo:** `MADV_DONTDUMP` (agora feito pelo memguard).
+  Nada muda para o usuário.
+- **Mantido com arquivo próprio:** `PR_SET_DUMPABLE = 0` (`harden_linux.go`).
+  O memguard não faz isso.
+- **Perdido: `MADV_WIPEONFORK`.** Filhos criados por fork não recebem páginas
+  zeradas. O app não cria processos filhos com a senha em memória, então o impacto
+  é pequeno, mas a proteção deixou de existir.
+- **Perdido no macOS: `MADV_ZERO_WIRED_PAGES`.** O kernel deixa de zerar as páginas
+  travadas ao sair do processo. Em macOS, a proteção anterior não é reproduzida.
+- **Mudou: falha de memória vira pânico, não erro.** Antes, o secmem devolvia
+  erro e o app tratava. O memguard entra em pânico: limpa os buffers e, se nada
+  capturar, o processo cai. O app testa o travamento no início (`checkLockedMemory`),
+  e a falha em tempo de execução é capturada em `protectPassphrase`. O memguard
+  limpa antes do pânico, então um fracasso não deixa segredo parcialmente limpo.
+- **Perdido: rede de segurança do GC (finalizer).** Um buffer esquecido sem
+  `Destroy` não é liberado pelo coletor de lixo. Ele fica na lista global do
+  memguard até `Destroy` ou até o `Purge` ao sair. O código destrói as senhas em
+  todos os caminhos (sucesso, erro, `Close`).
 
 ## Limitações (o que não é garantido)
 
@@ -64,30 +97,44 @@ Este documento resume as práticas aplicadas em `internal/secmem` e
    string em `QString` com cópia não zerável. Só a cópia no Go vai para memória
    travada e é destruída; as cópias do lado Qt ficam no heap até o GC. Uma
    alternativa sem campo de texto (captura de teclas no próprio Go) reduziria
-   essas cópias, mas não foi implementada.
+   essas cópias, mas não foi implementada. `gc()` no QML libera objetos
+   inacessíveis, mas não apaga o conteúdo deles.
 3. **Cache de CPU e registradores** não são controláveis em espaço de usuário.
 4. **Hibernação** grava a RAM no disco; mitigação depende do sistema (criptografia
    de swap/hibernação), não do programa.
 5. **Texto claro de arquivos grandes não é travado**: só a senha vai para memória
    travada. Um arquivo maior que o limite de `RLIMIT_MEMLOCK` não caberia.
-6. **Windows não é suportado**: `secmem` só compila em Unix, e `agecrypt` depende dele.
+6. **Windows não é suportado.** O memguard compila em Windows, mas o app não foi
+   testado nem protegido naquela plataforma (`harden_other.go` não faz nada).
 7. **Root** lê a memória de qualquer processo. No macOS não há equivalente seguro
    a `PR_SET_DUMPABLE`: `PT_DENY_ATTACH` impediria depuração legítima.
-8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz `secmem.New`
-   falhar. Verifique com `ulimit -l`; o padrão de 8 MiB basta para senhas.
+8. `RLIMIT_MEMLOCK` baixo (ex.: 64 KiB em algumas distros) faz o app recusar a
+   abertura, com a mensagem para verificar `ulimit -l`. O teste roda no início, mas
+   um limite que caia durante a execução ainda derruba o processo (pânico do
+   memguard, capturado só na troca de senha). O padrão de 8 MiB basta.
+9. **Sem hard link, a checagem de destino volta a ser uma corrida.** Em sistemas
+   sem `link(2)` (FAT, exFAT), sem sobrescrita o app checa a existência e depois
+   faz rename. Se alguém criar o arquivo nesse intervalo, ele é substituído.
+   Em ext4, btrfs, xfs e outros com hard link, a proteção é atômica (`publish`).
+10. **Operação não é cancelável nem esperada no fechamento.** O app recusa fechar
+    durante uma operação (QML e Go com `busy`). `bridge.Close` não espera a
+    goroutine, porque isso travaria: ela precisa da thread principal.
 
 ## Testes
 
-- `secmem`: travamento (`Locked`), zeragem (`Wipe`, `Destroy`), cópia com zeragem
-  da origem (`FromBytes`), tamanhos inválidos, desativação de core dumps.
-  Código comum em `internal/secmem/secmem.go`; proteções por sistema em
-  `secmem_linux.go` e `secmem_darwin.go`.
-- `service`: criptografia e descriptografia de arquivo, escrita atômica,
-  recusa de sobrescrita sem confirmação, recusa de origem e destino iguais.
-- `agecrypt`: senha zerada após sucesso e após erro; demais testes de
-  criptografia listados em `agecrypt_test.go`.
-- `secmem_linux_test.go`: `PR_GET_DUMPABLE` = 0 após `Harden`.
-- A GUI é verificada na CI apenas por um teste de fumaça (offscreen, o app
-  deve iniciar sem erro). Não há teste de interação da tela.
-- Não há teste automatizado das páginas de guarda (exigiria provocar uma falha
-  de segmentação num processo filho).
+Os testes ficam em `gui/tests/`. A proteção de memória (mlock, zeragem,
+desativação de core dumps) é do memguard, que tem os próprios testes.
+
+- `agecrypt_test.go`: ida e volta (armadura e binário), aleatoriedade, regras de
+  senha na criação, erro genérico na descriptografia (senha errada, curta ou
+  longa), adulteração e truncamento, teto de custo do scrypt, mensagens de erro
+  sem a senha, senha emprestada que não muda, regressão do buffer congelado
+  (SIGSEGV), erros de E/S que não viram "senha incorreta".
+- `service_test.go`: ida e volta de arquivo, permissão 0600, sem temporário após
+  sucesso, sem arquivo após senha errada, origem igual ao destino, destino
+  existente sem sobrescrita, origem que não é arquivo comum, senha que não muda
+  em erro antecipado.
+- A GUI é verificada na CI apenas por um teste de fumaça (offscreen, o app deve
+  iniciar sem erro). Não há teste de interação da tela.
+- `RemoveActiveTemps` (limpeza por sinal) não tem teste automatizado: exigiria
+  enviar sinal a um processo de teste em andamento.
