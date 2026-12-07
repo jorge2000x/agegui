@@ -175,7 +175,12 @@ func EncryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, ar
 		return fmt.Errorf("configurando destinatário: %w", err)
 	}
 	recipient.SetWorkFactor(encryptWorkFactor)
+	return encryptWith(dst, src, []age.Recipient{recipient}, armored)
+}
 
+// encryptWith é o núcleo da criptografia: serve à senha e às chaves públicas.
+// Os destinatários são públicos, então não há buffer a proteger aqui.
+func encryptWith(dst io.Writer, src io.Reader, rs []age.Recipient, armored bool) error {
 	var out io.Writer = dst
 	var armorW io.WriteCloser
 	if armored {
@@ -183,7 +188,7 @@ func EncryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, ar
 		out = armorW
 	}
 
-	w, err := age.Encrypt(out, recipient)
+	w, err := age.Encrypt(out, rs...)
 	if err != nil {
 		return fmt.Errorf("iniciando criptografia: %w", err)
 	}
@@ -232,7 +237,23 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) er
 		return fmt.Errorf("configurando identidade: %w", err)
 	}
 	identity.SetMaxWorkFactor(maxDecryptWorkFactor)
+	return decryptWith(dst, src, []age.Identity{identity}, false)
+}
 
+// DecryptWithIdentities descriptografa src com chaves privadas (AGE-SECRET-KEY-1
+// ou AGE-SECRET-KEY-PQ-1). Diferente da senha, aqui o erro "nenhuma chave casa"
+// é específico: não revela segredo, porque a chave é do próprio usuário.
+func DecryptWithIdentities(dst io.Writer, src io.Reader, ids []age.Identity) error {
+	if len(ids) == 0 {
+		return ErrNoIdentities
+	}
+	return decryptWith(dst, src, ids, true)
+}
+
+// decryptWith é o núcleo da descriptografia. Com identityMode false (senha),
+// toda falha de autenticação vira ErrDecrypt, sem distinguir a causa, porque
+// "nenhuma identidade casou" com scrypt significa senha errada.
+func decryptWith(dst io.Writer, src io.Reader, ids []age.Identity, identityMode bool) error {
 	rt := &trackingReader{r: src}
 	wt := &trackingWriter{w: dst}
 
@@ -244,8 +265,12 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) er
 		in = armor.NewReader(br)
 	}
 
-	r, err := age.Decrypt(in, identity)
+	r, err := age.Decrypt(in, ids...)
 	if err != nil {
+		var nm *age.NoIdentityMatchError
+		if identityMode && errors.As(err, &nm) && rt.err == nil {
+			return ErrNoMatchingKey
+		}
 		return decryptFailure(rt, wt)
 	}
 
