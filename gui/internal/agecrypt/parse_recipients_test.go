@@ -83,10 +83,16 @@ func TestParseRecipientsTextRejectsGarbageWithoutEcho(t *testing.T) {
 	}
 }
 
-func TestParseRecipientsTextEmptyAndTooLarge(t *testing.T) {
-	if _, _, err := ParseRecipientsText("  \n# só comentário\n"); !errors.Is(err, ErrNoRecipients) {
-		t.Fatalf("esperado ErrNoRecipients, veio %v", err)
+// Texto sem chaves não é erro aqui: devolve lista vazia. Quem recusa é
+// EncryptToRecipients (ver TestNoRecipientsAndTooMany).
+func TestParseRecipientsTextEmptyIsNotAnError(t *testing.T) {
+	rs, classic, err := ParseRecipientsText("  \n# só comentário\n")
+	if err != nil || len(rs) != 0 || classic != 0 {
+		t.Fatalf("esperado vazio sem erro, veio rs=%d classic=%d err=%v", len(rs), classic, err)
 	}
+}
+
+func TestParseRecipientsTextTooLargeText(t *testing.T) {
 	big := strings.Repeat("a", maxRecipientsText+1)
 	if _, _, err := ParseRecipientsText(big); !errors.Is(err, ErrRecipientsTextTooLarge) {
 		t.Fatalf("esperado ErrRecipientsTextTooLarge, veio %v", err)

@@ -260,6 +260,8 @@ func (b *bridge) startKeyOperation(op string) {
 		b.encryptKeys()
 	case "decrypt-keys":
 		b.decryptKeys()
+	case "delete-keychain":
+		b.deleteKeychain()
 	case "inspect":
 		b.inspect()
 	default:
@@ -450,6 +452,24 @@ func (b *bridge) decryptKeys() {
 	})
 }
 
+// deleteKeychain remove do keychain a chave guardada para a chave pública em
+// keychainPub. Não toca em arquivo de chave no disco.
+//
+// Por que só a pública: a tela não tem a privada, e a pública é o índice do item.
+// Quem chama confirma antes (diálogo no QML), porque remover não tem volta.
+//
+// A validação da forma da chave acontece em keychain.Delete, antes de qualquer
+// comando; por isso uma chave privada colada aqui é recusada sem ir para o argv.
+func (b *bridge) deleteKeychain() {
+	pub := strings.TrimSpace(b.props.Value(keyKeychainPub).ToString())
+	b.runAsync(func() (outcome, error) {
+		if err := keychain.Delete(pub); err != nil {
+			return outcome{}, err
+		}
+		return outcome{msg: "Chave removida do keychain. Um arquivo de chave que exista no disco não foi apagado."}, nil
+	})
+}
+
 // loadIdentities carrega as chaves privadas do arquivo, ou do keychain se path
 // estiver vazio. Devolve também se o arquivo tem permissão aberta (só o caso do
 // arquivo; o keychain não tem esse aviso).
@@ -586,6 +606,8 @@ func describe(err error) string {
 		errors.Is(err, keychain.ErrUnavailable),
 		errors.Is(err, keychain.ErrNotFound),
 		errors.Is(err, keychain.ErrTooLarge),
+		errors.Is(err, keychain.ErrInvalidPublicKey),
+		errors.Is(err, keychain.ErrDeleteFailed),
 		errors.Is(err, errKeyFileExists):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):

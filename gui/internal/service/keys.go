@@ -1,10 +1,8 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"filippo.io/age"
@@ -31,16 +29,15 @@ func DecryptFileWith(src, dst string, ids []age.Identity, opts Options) error {
 
 // WriteNew cria dst com o conteúdo produzido por fn. Usa o mesmo caminho atômico
 // de transform: temporário 0600 no mesmo diretório e publicação sem sobrescrever
-// (link ou renameat2). Se fn falha, dst não existe.
+// (renameat2 com RENAME_NOREPLACE no Linux; link fora dele). Se fn falha, dst não
+// existe.
+//
+// A existência de dst não é checada antes de gravar: publish recusa com ErrExists
+// se o destino já existir, e isso cobre até link simbólico quebrado. Uma checagem
+// prévia (Lstat) só repetiria a mesma verificação, com uma janela entre as duas.
 //
 // É para conteúdo que não vem de outro arquivo, como uma chave recém-gerada.
 func WriteNew(dst string, fn func(out io.Writer) error) error {
-	if _, err := os.Lstat(dst); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("verificando o destino: %w", err)
-	}
-
 	tmp, err := renameio.TempFile(filepath.Dir(dst), dst)
 	if err != nil {
 		return fmt.Errorf("criando o arquivo temporário: %w", err)

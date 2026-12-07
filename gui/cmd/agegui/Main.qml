@@ -781,6 +781,50 @@ Kirigami.ApplicationWindow {
                         text: "A chave pública pode ser compartilhada: é com ela que outra pessoa cifra arquivos para você."
                     }
 
+                    // Remover a chave privada guardada no keychain. Só a pública entra aqui;
+                    // a privada não passa pela tela. Pede confirmação, porque não tem volta.
+                    Kirigami.Heading {
+                        level: 3
+                        text: "Remover do keychain"
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        opacity: 0.7
+                        text: "Apaga a chave privada guardada no keychain para esta chave pública. Não apaga arquivos de chave no disco."
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        TextField {
+                            id: delKeychainField
+                            Layout.fillWidth: true
+                            font.family: "monospace"
+                            placeholderText: "chave pública (age1…)"
+                        }
+                        Button {
+                            text: "&Excluir do keychain"
+                            icon.name: "edit-delete"
+                            enabled: !window.busy && delKeychainField.text.trim().startsWith("age1")
+                            onClicked: deleteKeyDialog.open()
+                        }
+                    }
+
+                    MessageDialog {
+                        id: deleteKeyDialog
+                        title: "Excluir chave do keychain?"
+                        text: "A chave privada guardada no keychain será apagada. Sem ela, os arquivos cifrados para esta chave não podem ser abertos. Essa ação não pode ser desfeita."
+                        buttons: MessageDialog.Ok | MessageDialog.Cancel
+                        onAccepted: {
+                            bridge.keychainPub = delKeychainField.text.trim();
+                            bridge.run = "delete-keychain";
+                            delKeychainField.clear();
+                        }
+                    }
+
                     Kirigami.InlineMessage {
                         Layout.fillWidth: true
                         visible: window.message.length > 0

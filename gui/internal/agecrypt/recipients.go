@@ -76,6 +76,9 @@ func EncryptToRecipients(dst io.Writer, src io.Reader, rs []age.Recipient, armor
 //   - clássicos e pós-quânticos não podem ser misturados. A biblioteca recusaria
 //     mais tarde, com uma mensagem técnica; checamos antes para avisar com clareza.
 //
+// Não checa quantidade: texto sem chaves devolve lista vazia, e o limite de
+// destinatários é validado uma única vez em EncryptToRecipients.
+//
 // Por que não usar age.ParseRecipients: essa função está marcada como obsoleta
 // pela biblioteca (aceita X25519 sem garantia pós-quântica). Analisamos linha a
 // linha com as funções específicas, que deixam explícito o tipo de cada chave.
@@ -116,12 +119,6 @@ func ParseRecipientsText(text string) (rs []age.Recipient, classic int, err erro
 
 	if classic > 0 && hybrid > 0 {
 		return nil, 0, ErrMixedRecipients
-	}
-	if len(rs) == 0 {
-		return nil, 0, ErrNoRecipients
-	}
-	if len(rs) > MaxRecipients {
-		return nil, 0, ErrTooManyRecipients
 	}
 	return rs, classic, nil
 }

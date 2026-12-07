@@ -99,9 +99,9 @@ func Generate(kind Kind) (string, *memguard.LockedBuffer, error) {
 	n += copy(data[n:], secret)
 	data[n] = '\n'
 
-	buf := memguard.NewBufferFromBytes(data)
-	memguard.WipeBytes(data) // redundante (NewBufferFromBytes já zera), mas barato
-	return pub, buf, nil
+	// NewBufferFromBytes zera a origem depois de copiar (documentado pelo memguard),
+	// então data não precisa de WipeBytes aqui.
+	return pub, memguard.NewBufferFromBytes(data), nil
 }
 
 // WriteFile grava o conteúdo de uma chave em dst, com permissão 0600, sem
@@ -130,8 +130,9 @@ func WriteFile(dst string, file *memguard.LockedBuffer) error {
 // Lê os bytes direto para memória protegida (memguard.NewBuffer), sem
 // io.ReadAll, que deixaria cópias antigas no heap ao crescer.
 //
-// O buffer tem 1 byte a mais que o limite. Se o arquivo cresceu depois do Stat,
-// a leitura mostra e a função recusa.
+// Só um limite de tamanho, o do buffer: ele tem 1 byte a mais que MaxKeyFileSize.
+// Se o arquivo for maior, a leitura enche o buffer e a função recusa. Não há Stat
+// de tamanho separado, então não existe janela entre a checagem e a leitura.
 //
 // Alternativa rejeitada: io.ReadAll (vaza cópias do segredo ao crescer) e
 // bufio.Scanner por linha (copia cada linha para o heap).
@@ -148,9 +149,6 @@ func LoadIdentities(path string) (ids []age.Identity, loosePerms bool, err error
 	}
 	if !info.Mode().IsRegular() {
 		return nil, false, ErrNotRegular
-	}
-	if info.Size() > MaxKeyFileSize {
-		return nil, false, ErrTooLarge
 	}
 
 	buf, err := memguard.NewBuffer(MaxKeyFileSize + 1)

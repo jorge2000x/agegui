@@ -93,41 +93,32 @@ var (
 )
 
 // passphraseBytes valida a senha emprestada e devolve seus bytes. Não zera nada:
-// o buffer pertence ao chamador, que o destrói. As regras extras (mínimo, só
-// espaços, limite máximo) valem só ao criptografar. Buffer nil conta como senha vazia.
+// o buffer pertence ao chamador, que o destrói. Buffer nil ou destruído conta
+// como senha vazia.
+//
+// As regras de criação (mínimo, só espaços, teto de tamanho) valem só com
+// encrypting true. Ao descriptografar, só checa vazio: uma senha que não passaria
+// na criação recebe o mesmo ErrDecrypt de uma senha errada, sem revelar o motivo.
 func passphraseBytes(pass *memguard.LockedBuffer, encrypting bool) ([]byte, error) {
 	if pass == nil {
 		return nil, ErrEmptyPassphrase
 	}
-	b := pass.Bytes() // buffer destruído dá slice vazio, que cai em ErrEmptyPassphrase
-	if err := checkPassphrase(b, encrypting); err != nil {
-		return nil, err
-	}
-	return b, nil
-}
-
-// checkPassphrase aplica as regras da senha.
-//
-// Ao descriptografar, só checa vazio. As regras de criação (mínimo, espaços, teto
-// de tamanho) servem para criar arquivos novos, não para abrir os existentes.
-// Uma senha que não passaria na criação recebe o mesmo ErrDecrypt de uma senha
-// errada, sem revelar o motivo.
-func checkPassphrase(pass []byte, encrypting bool) error {
-	if len(pass) == 0 {
-		return ErrEmptyPassphrase
+	b := pass.Bytes()
+	if len(b) == 0 {
+		return nil, ErrEmptyPassphrase
 	}
 	if encrypting {
-		if len(pass) > MaxPassphraseLength {
-			return ErrPassphraseTooLong
+		if len(b) > MaxPassphraseLength {
+			return nil, ErrPassphraseTooLong
 		}
-		if len(bytes.TrimSpace(pass)) == 0 {
-			return ErrBlankPassphrase
+		if len(bytes.TrimSpace(b)) == 0 {
+			return nil, ErrBlankPassphrase
 		}
-		if utf8.RuneCount(pass) < MinPassphraseLength {
-			return ErrPassphraseTooShort
+		if utf8.RuneCount(b) < MinPassphraseLength {
+			return nil, ErrPassphraseTooShort
 		}
 	}
-	return nil
+	return b, nil
 }
 
 // passString devolve a senha como string sem copiar, apontando para a memória

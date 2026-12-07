@@ -45,6 +45,8 @@ anterior (`internal/secmem`) foi removida desta versão; ela continua na branch
 | Chave privada gerada gravada com permissão 0600, sem sobrescrever | `keys.WriteFile` → `service.WriteNew` |
 | Aviso se o arquivo de chave tiver permissão aberta (ex.: 0644) | `keys.LoadIdentities` |
 | Chave no keychain: enviada por stdin e lida por stdout, nunca em argv | `internal/keychain` (`secret-tool`) |
+| A chave pública usada como índice é validada (prefixo `age1`, sem espaços) antes de virar argumento; uma chave privada colada é recusada sem ir para o argv | `internal/keychain` (`checkPublicKey`) |
+| Excluir do keychain pede confirmação e não lê o segredo (usa só `clear`) | `cmd/agegui/Main.qml`, `keychain.Delete` |
 | Erro de conteúdo de chave não ecoa a linha inválida | `keys.ParseIdentityContent` (`ErrInvalidKey`) |
 | Chave privada colada no campo de destinatários é recusada, sem eco | `agecrypt.ParseRecipientsText` (`ErrPrivateKeyInRecipients`) |
 | Senha errada e chave que não casa têm erros separados, sem revelar segredo | `agecrypt.decryptCore`, `DecryptStream`, `DecryptWithIdentities` |
