@@ -1,14 +1,12 @@
 package agecrypt
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 
 	"filippo.io/age"
-	"filippo.io/age/armor"
 )
 
 // ErrNotAge: o início do arquivo não é um cabeçalho age válido.
@@ -32,14 +30,7 @@ type Header struct {
 // InspectHeader lê só o cabeçalho de src, sem senha e sem chave. Aceita o formato
 // binário e a armadura ASCII. Não lê o corpo cifrado.
 func InspectHeader(src io.Reader) (Header, error) {
-	br := bufio.NewReaderSize(src, maxArmorLeadingWhitespace+len(armor.Header)+64)
-	head, _ := br.Peek(maxArmorLeadingWhitespace + len(armor.Header))
-	var in io.Reader = br
-	if hasArmorHeader(head) {
-		in = armor.NewReader(br)
-	}
-
-	raw, err := age.ExtractHeader(in)
+	raw, err := age.ExtractHeader(ageInput(src))
 	if err != nil {
 		return Header{}, ErrNotAge
 	}

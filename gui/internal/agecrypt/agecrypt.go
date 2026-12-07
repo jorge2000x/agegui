@@ -131,10 +131,16 @@ func checkPassphrase(pass []byte, encrypting bool) error {
 }
 
 // passString devolve a senha como string sem copiar, apontando para a memória
-// travada. Por que não copiar: uma cópia comum não poderia ser zerada depois.
-// Risco: a string aponta para memória protegida, então só vale enquanto o buffer
-// de origem existir. O age copia a senha dentro da chamada. Os chamadores usam
-// runtime.KeepAlive(pass) logo depois, para o buffer não ser coletado antes.
+// travada (unsafe.String). Por que manter unsafe: uma conversão comum
+// (string(b)) criaria uma cópia não travada no heap, que nunca seria zerada.
+// Esta versão só cria o cabeçalho da string, sem cópia.
+//
+// Limite importante: o age copia a senha internamente
+// (ScryptRecipient.password = []byte(senha)) e essa cópia NÃO é zerada pela
+// biblioteca. Não há como evitar isso sem fork do age. Por isso o app protege o
+// que controla (buffer travado, zerado ao fim) e documenta o resto em
+// SECURITY.md. A string só vale enquanto o buffer de origem existe; os chamadores
+// usam runtime.KeepAlive(pass) logo depois, para o buffer não ser coletado antes.
 func passString(b []byte) string {
 	if len(b) == 0 {
 		return ""
@@ -149,6 +155,27 @@ func hasArmorHeader(head []byte) bool {
 	trimmed := bytes.TrimLeft(head, " \t\r\n")
 	return bytes.HasPrefix(trimmed, []byte(armor.Header))
 }
+
+// ageInput devolve src pronto para o age: o próprio fluxo, ou a armadura
+// decodificada quando o arquivo começa com o cabeçalho ASCII.
+//
+// Por que um helper: a regra "o que é armadura?" existia em dois lugares
+// (decryptWith e InspectHeader). Agora vive num lugar só. Quando o age mudar o
+// formato, há um ponto de atualização.
+func ageInput(src io.Reader) io.Reader {
+	br := bufio.NewReaderSize(src, maxArmorLeadingWhitespace+len(armor.Header)+64)
+	// Espia sem consumir: decide o formato sem perder bytes.
+	head, _ := br.Peek(maxArmorLeadingWhitespace + len(armor.Header))
+	if hasArmorHeader(head) {
+		return armor.NewReader(br)
+	}
+	return br
+}
+
+// readerOnly embrulha um io.Reader e esconde qualquer outro método dele (como
+// WriteTo). Serve para forçar io.CopyBuffer a usar o buffer informado, e não
+// delegar a cópia ao próprio src. Ver encryptWith.
+type readerOnly struct{ io.Reader }
 
 // EncryptStream lê src até o fim, criptografa com a senha e escreve em dst.
 // Se armored for true, a saída é texto ASCII (armadura do age).
@@ -196,7 +223,10 @@ func encryptWith(dst io.Writer, src io.Reader, rs []age.Recipient, armored bool)
 	scratch := make([]byte, streamCopyBufSize)
 	defer memguard.WipeBytes(scratch)
 
-	if _, err := io.CopyBuffer(w, src, scratch); err != nil {
+	// readerOnly esconde o WriteTo de src. Sem isso, com src sendo *os.File (Go 1.22+
+	// implementa WriteTo), io.CopyBuffer delega ao próprio arquivo e ignora scratch:
+	// o texto claro passa por um buffer do runtime que não zeramos. Ver readerOnly.
+	if _, err := io.CopyBuffer(w, readerOnly{src}, scratch); err != nil {
 		return fmt.Errorf("criptografando: %w", err)
 	}
 	if err := w.Close(); err != nil {
@@ -237,39 +267,54 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) er
 		return fmt.Errorf("configurando identidade: %w", err)
 	}
 	identity.SetMaxWorkFactor(maxDecryptWorkFactor)
-	return decryptWith(dst, src, []age.Identity{identity}, false)
+
+	// Com senha, "nenhuma identidade casou" significa senha errada. Por isso a
+	// troca é ErrDecrypt, a mesma mensagem genérica de qualquer outra falha.
+	if err := decryptCore(dst, src, []age.Identity{identity}); err != nil {
+		if errors.Is(err, errNoMatch) {
+			return ErrDecrypt
+		}
+		return err
+	}
+	return nil
 }
 
 // DecryptWithIdentities descriptografa src com chaves privadas (AGE-SECRET-KEY-1
-// ou AGE-SECRET-KEY-PQ-1). Diferente da senha, aqui o erro "nenhuma chave casa"
-// é específico: não revela segredo, porque a chave é do próprio usuário.
+// ou AGE-SECRET-KEY-PQ-1). Aqui "nenhuma chave casa" é uma mensagem própria: não
+// revela segredo, porque a chave é do próprio usuário.
 func DecryptWithIdentities(dst io.Writer, src io.Reader, ids []age.Identity) error {
 	if len(ids) == 0 {
 		return ErrNoIdentities
 	}
-	return decryptWith(dst, src, ids, true)
+	if err := decryptCore(dst, src, ids); err != nil {
+		if errors.Is(err, errNoMatch) {
+			return ErrNoMatchingKey
+		}
+		return err
+	}
+	return nil
 }
 
-// decryptWith é o núcleo da descriptografia. Com identityMode false (senha),
-// toda falha de autenticação vira ErrDecrypt, sem distinguir a causa, porque
-// "nenhuma identidade casou" com scrypt significa senha errada.
-func decryptWith(dst io.Writer, src io.Reader, ids []age.Identity, identityMode bool) error {
+// errNoMatch sinaliza, só internamente, que nenhuma identidade abriu o arquivo.
+// Cada chamador traduz para o erro público dele (ErrDecrypt com senha,
+// ErrNoMatchingKey com chaves). Um sentinela em vez de um bool evita inverter o
+// significado por engano.
+var errNoMatch = errors.New("nenhuma identidade abriu o arquivo")
+
+// decryptCore é o núcleo da descriptografia, compartilhado por senha e chaves.
+//
+// Como funciona: o age autentica e descriptografa em blocos, e o texto claro
+// passa por scratch (zerado no fim) até dst. Erros de E/S e de autenticação são
+// separados por decryptFailure: erro de disco nunca vira "senha incorreta".
+func decryptCore(dst io.Writer, src io.Reader, ids []age.Identity) error {
 	rt := &trackingReader{r: src}
 	wt := &trackingWriter{w: dst}
 
-	br := bufio.NewReaderSize(rt, maxArmorLeadingWhitespace+len(armor.Header)+64)
-	// Espia o começo sem consumir: serve para decidir se é armadura.
-	head, _ := br.Peek(maxArmorLeadingWhitespace + len(armor.Header))
-	var in io.Reader = br
-	if hasArmorHeader(head) {
-		in = armor.NewReader(br)
-	}
-
-	r, err := age.Decrypt(in, ids...)
+	r, err := age.Decrypt(ageInput(rt), ids...)
 	if err != nil {
 		var nm *age.NoIdentityMatchError
-		if identityMode && errors.As(err, &nm) && rt.err == nil {
-			return ErrNoMatchingKey
+		if errors.As(err, &nm) && rt.err == nil {
+			return errNoMatch
 		}
 		return decryptFailure(rt, wt)
 	}

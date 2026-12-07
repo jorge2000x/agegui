@@ -29,7 +29,7 @@ var (
 	ErrNoIdentities = errors.New("informe pelo menos uma chave privada")
 
 	// ErrNoMatchingKey: a chave informada não abre este arquivo. Só aparece com
-	// chaves privadas, nunca com senha (ver decryptWith).
+	// chaves privadas, nunca com senha (ver decryptCore).
 	ErrNoMatchingKey = errors.New("nenhuma das chaves informadas abre este arquivo")
 
 	// ErrRecipientsTextTooLarge: o texto colado passa de maxRecipientsText.
