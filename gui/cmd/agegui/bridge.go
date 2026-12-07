@@ -471,12 +471,12 @@ func loadIdentities(path, pub string) ([]age.Identity, bool, error) {
 	if path != "" {
 		return keys.LoadIdentities(path)
 	}
-	buf, err := keychain.Load(pub)
-	if err != nil {
-		return nil, false, err
-	}
-	defer buf.Destroy()
-	ids, err := keys.ParseIdentityContent(buf.Bytes())
+	var ids []age.Identity
+	err := keychain.Load(pub, func(secret []byte) error {
+		var perr error
+		ids, perr = keys.ParseIdentityContent(secret)
+		return perr
+	})
 	return ids, false, err
 }
 

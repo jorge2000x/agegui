@@ -120,39 +120,44 @@ func Save(pub string, secret []byte) error {
 	return nil
 }
 
-// Load devolve o conteúdo da chave guardada para pub, em memória protegida. Quem
-// chama deve destruir o buffer com Destroy.
+// Load entrega o conteúdo da chave guardada para pub ao callback use, em memória
+// protegida. O buffer é criado e destruído aqui dentro: use recebe um slice que só
+// vale durante a chamada e não pode guardá-lo. Quem chama nunca tem a posse do buffer.
 //
 // Como funciona: lê a saída do secret-tool com StdoutPipe direto para um buffer
 // de memória protegida de tamanho máximo + 1. Se a saída for maior que o limite,
 // mata o processo antes de esperar por ele (sem isso, o secret-tool ficaria
-// bloqueado escrevendo num pipe cheio e o Wait nunca retornaria). No fim copia o
-// conteúdo para um buffer do tamanho exato e destrói o temporário.
+// bloqueado escrevendo num pipe cheio e o Wait nunca retornaria). Depois do Wait,
+// use recebe só os bytes lidos, sem copiá-los para um segundo buffer.
+//
+// Por que callback: a versão anterior devolvia um buffer novo, copiando o segredo
+// de um buffer protegido para outro. Com o callback há um único dono da memória,
+// e o escopo do segredo fica visível no código de quem o usa.
 //
 // Alternativa rejeitada: cmd.Stdout = &bytes.Buffer. Ele cresce por cópia (deixa
 // cópias antigas no heap) e o exec copia por um buffer intermediário.
-func Load(pub string) (*memguard.LockedBuffer, error) {
+func Load(pub string, use func(secret []byte) error) error {
 	if err := checkPublicKey(pub); err != nil {
-		return nil, err
+		return err
 	}
 	t, err := tool()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cmd := exec.Command(t, "lookup", "service", attrService, "public-key", pub)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, ErrUnavailable
+		return ErrUnavailable
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, ErrUnavailable
+		return ErrUnavailable
 	}
 
 	raw, err := memguard.NewBuffer(maxSecretSize + 1)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, fmt.Errorf("reservando memória protegida: %w", err)
+		return fmt.Errorf("reservando memória protegida: %w", err)
 	}
 	defer raw.Destroy()
 
@@ -163,22 +168,16 @@ func Load(pub string) (*memguard.LockedBuffer, error) {
 	werr := cmd.Wait()
 
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-		return nil, ErrUnavailable
+		return ErrUnavailable
 	}
 	if n > maxSecretSize {
-		return nil, ErrTooLarge
+		return ErrTooLarge
 	}
 	// secret-tool sai com erro quando não acha o item; também tratamos saída vazia.
 	if werr != nil || n == 0 {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
-
-	out, err := memguard.NewBuffer(n)
-	if err != nil {
-		return nil, fmt.Errorf("reservando memória protegida: %w", err)
-	}
-	copy(out.Bytes(), raw.Bytes()[:n])
-	return out, nil
+	return use(raw.Bytes()[:n])
 }
 
 // Delete remove a chave guardada para pub. Não remove o arquivo de chave que
