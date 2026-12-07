@@ -5,40 +5,69 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
+	"filippo.io/age"
 	"github.com/awnumar/memguard"
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
+	"github.com/jorge2000x/agegui/gui/internal/keychain"
+	"github.com/jorge2000x/agegui/gui/internal/keys"
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
 // Chaves do QQmlPropertyMap "bridge", usadas pelo QML e pelo Go.
 //
 // Quem escreve o quê:
-//   - QML escreve: src, dst, overwrite, armored, pass e op.
-//   - Go escreve: busy, state e message.
+//   - QML escreve: src, dst, overwrite, armored, op, pass, run e os campos de chaves.
+//   - Go escreve: busy, state, message e as saídas (publicKey, inspectResult).
 //
-// A operação vai em "op" (antes da senha) e a senha vem numa única escrita de
-// "pass". O Go limpa a chave "pass" logo em seguida, protege a senha e inicia
-// a operação na hora, sem guardar senha pendente entre chamadas.
+// Dois caminhos de disparo:
+//   - pass: a senha chega numa única escrita. O Go limpa a chave, protege a senha
+//     em memória travada e inicia a operação com senha (encrypt/decrypt).
+//   - run: o QML escreve o nome de uma operação de chaves (sem senha). O Go lê os
+//     demais campos, limpa "run" e inicia a operação.
 const (
+	// Fluxo com senha (já existia).
 	keySrc       = "src"
 	keyDst       = "dst"
 	keyOverwrite = "overwrite"
 	keyArmored   = "armored"
 	keyPass      = "pass"
 	keyOp        = "op"
-	keyBusy      = "busy"
-	keyState     = "state"
-	keyMessage   = "message"
+
+	// Estado de volta para a tela.
+	keyBusy    = "busy"
+	keyState   = "state"
+	keyMessage = "message"
+
+	// Disparo das operações de chaves.
+	keyRun = "run"
+
+	// Entradas do fluxo de chaves. Não são segredos: destinatários e chaves
+	// públicas podem ser mostrados. O caminho da chave privada também não é segredo.
+	keyRecipients  = "recipients"  // texto com chaves públicas, uma por linha
+	keyIdentity    = "identity"    // URL do arquivo de chave privada
+	keyKeychainPub = "keychainPub" // chave pública usada para buscar no keychain
+	keyKind        = "kind"        // "hybrid" ou "classic"
+	keyKeyFile     = "keyFile"     // URL do destino ao gerar chave em arquivo
+	keyInspectSrc  = "inspectSrc"  // URL do arquivo a inspecionar
+
+	// Saídas para a tela.
+	keyPublicKey     = "publicKey"     // chave pública gerada (pode ser mostrada)
+	keyInspectResult = "inspectResult" // resumo do cabeçalho (só contagens)
 )
 
 // errNotLocal é devolvido para URLs que não apontam para arquivo local.
 var errNotLocal = errors.New("apenas arquivos locais são suportados")
+
+// errKeyFileExists: o destino de uma chave nova já existe. Mensagem própria,
+// porque a dica de "Sobrescrever" não se aplica a chaves (não sobrescrevemos).
+var errKeyFileExists = errors.New("o arquivo já existe; escolha outro nome para a chave")
 
 // bridge liga a tela QML ao código Go.
 //
@@ -62,14 +91,26 @@ type bridge struct {
 
 // newBridge cria a ponte e publica o estado inicial.
 //
-// Define op, overwrite e armored para que as chaves existam desde o começo.
-// Liga onValueChanged: a partir daqui, cada escrita do QML chega ao Go.
+// Define todas as chaves desde o começo, para que os bindings do QML tenham um
+// valor antes da primeira escrita. Liga onValueChanged: a partir daqui, cada
+// escrita do QML chega ao Go.
+//
+// Por que "hybrid" como tipo padrão: decisão do projeto. Ver keys.Hybrid.
 func newBridge() *bridge {
 	b := &bridge{props: qml.NewQQmlPropertyMap()}
 	b.setStatus(false, "idle", "")
 	b.props.Insert(keyOp, qt.NewQVariant14("encrypt"))
 	b.props.Insert(keyOverwrite, qt.NewQVariant8(false))
 	b.props.Insert(keyArmored, qt.NewQVariant8(false))
+	b.props.Insert(keyRun, qt.NewQVariant14(""))
+	b.props.Insert(keyKind, qt.NewQVariant14("hybrid"))
+	b.props.Insert(keyRecipients, qt.NewQVariant14(""))
+	b.props.Insert(keyIdentity, qt.NewQVariant14(""))
+	b.props.Insert(keyKeychainPub, qt.NewQVariant14(""))
+	b.props.Insert(keyKeyFile, qt.NewQVariant14(""))
+	b.props.Insert(keyInspectSrc, qt.NewQVariant14(""))
+	b.props.Insert(keyPublicKey, qt.NewQVariant14(""))
+	b.props.Insert(keyInspectResult, qt.NewQVariant14(""))
 	b.props.OnValueChanged(b.onValueChanged)
 	return b
 }
@@ -85,18 +126,29 @@ func (b *bridge) setStatus(busy bool, state, message string) {
 
 // onValueChanged roda na thread principal do Qt, sempre que o QML escreve uma chave.
 //
-// Apenas "pass" dispara ação imediata. As demais chaves ("op", "src", "dst",
-// "overwrite", "armored") são lidas na hora de iniciar a operação.
+// Duas chaves disparam ação: "pass" (operação com senha) e "run" (operação de
+// chaves). As demais são só lidas quando a operação começa.
+//
+// Por que um valor vazio é ignorado: quando o próprio Go zera "pass" ou "run",
+// o Qt chama esta função de novo com "". Sem essa checagem, a ação recomeçaria.
 func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
-	if key != keyPass {
-		return
+	switch key {
+	case keyPass:
+		// Uma única leitura: cada ToString cria uma cópia que não podemos zerar.
+		s := value.ToString()
+		if s == "" {
+			return // limpeza feita por nós mesmos; não reentrar
+		}
+		b.handlePassphrase(s)
+	case keyRun:
+		op := value.ToString()
+		if op == "" {
+			return // limpeza feita por nós mesmos; não reentrar
+		}
+		// Zera antes de agir, como faz com a senha: a operação não fica pendente.
+		b.props.Insert(keyRun, qt.NewQVariant14(""))
+		b.startKeyOperation(op)
 	}
-	// Uma única leitura: cada ToString cria uma cópia que não podemos zerar.
-	s := value.ToString()
-	if s == "" {
-		return // limpeza feita por nós mesmos; não reentrar
-	}
-	b.handlePassphrase(s)
 }
 
 // handlePassphrase limpa a chave "pass", protege a senha em memória travada e
@@ -125,7 +177,7 @@ func (b *bridge) handlePassphrase(s string) {
 	b.startOperation(pass)
 }
 
-// startOperation começa a criptografia ou a descriptografia pedida pelo QML.
+// startOperation começa a criptografia ou a descriptografia com senha.
 //
 // A senha já chega protegida (memguard.LockedBuffer) e é destruída em todos os
 // caminhos: erro de validação ou término da goroutine.
@@ -145,21 +197,11 @@ func (b *bridge) startOperation(pass *memguard.LockedBuffer) {
 		return
 	}
 
-	src, err := toLocalPath(b.props.Value(keySrc).ToString())
-	if err != nil || src == "" {
+	src, dst, opts, msg := b.readFilePaths()
+	if msg != "" {
 		pass.Destroy()
-		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de origem."))
+		b.setStatus(false, "error", msg)
 		return
-	}
-	dst, err := toLocalPath(b.props.Value(keyDst).ToString())
-	if err != nil || dst == "" {
-		pass.Destroy()
-		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de destino."))
-		return
-	}
-	opts := service.Options{
-		Overwrite: b.props.Value(keyOverwrite).ToBool(),
-		Armored:   b.props.Value(keyArmored).ToBool(),
 	}
 
 	b.busy = true
@@ -188,6 +230,275 @@ func (b *bridge) startOperation(pass *memguard.LockedBuffer) {
 			b.setStatus(false, "ok", fmt.Sprintf("%s: %s", verb, filepath.Base(dst)))
 		})
 	}()
+}
+
+// outcome é o resultado de uma operação de chaves, levado de volta à thread do Qt.
+//
+// Regra: nenhum campo carrega segredo. publicKey é pública e inspect é só um
+// resumo com contagens.
+type outcome struct {
+	msg       string // mensagem para a tela
+	publicKey string // chave pública gerada, se a operação gerou uma
+	inspect   string // resumo do cabeçalho, se a operação inspecionou um arquivo
+}
+
+// startKeyOperation despacha as operações do fluxo de chaves (sem senha).
+//
+// Recusa começar se outra operação estiver em andamento, para não haver duas
+// gravações ou leituras de chave ao mesmo tempo.
+func (b *bridge) startKeyOperation(op string) {
+	if b.busy {
+		b.setStatus(true, "working", "Aguarde a operação atual terminar.")
+		return
+	}
+	switch op {
+	case "keygen":
+		b.keygen(false)
+	case "keygen-keychain":
+		b.keygen(true)
+	case "encrypt-keys":
+		b.encryptKeys()
+	case "decrypt-keys":
+		b.decryptKeys()
+	case "inspect":
+		b.inspect()
+	default:
+		b.setStatus(false, "error", "Operação desconhecida.")
+	}
+}
+
+// runAsync executa work fora da thread do Qt e mostra o resultado na thread
+// principal, no mesmo padrão de startOperation.
+//
+// Regras: work não pode tocar em objetos Qt. Ele devolve só o outcome (que não
+// tem segredo) ou um erro. A tela recebe o resultado pela thread principal.
+//
+// Por que tudo passa por aqui: keychain.Save/Load chamam o secret-tool, que pode
+// abrir uma janela de desbloqueio e demorar. Não podemos travar a janela.
+func (b *bridge) runAsync(work func() (outcome, error)) {
+	b.busy = true
+	b.setStatus(true, "working", "Processando…")
+	go func() {
+		o, err := work()
+		mainthread.Wait(func() {
+			b.busy = false
+			if err != nil {
+				b.setStatus(false, "error", describe(err))
+				return
+			}
+			if o.publicKey != "" {
+				b.props.Insert(keyPublicKey, qt.NewQVariant14(o.publicKey))
+			}
+			b.props.Insert(keyInspectResult, qt.NewQVariant14(o.inspect))
+			b.setStatus(false, "ok", o.msg)
+		})
+	}()
+}
+
+// readFilePaths lê origem, destino e opções do mapa. Devolve uma mensagem pronta
+// para a tela quando algo falta; vazia quando tudo está certo.
+//
+// Centraliza a leitura para que todas as operações validem os caminhos do mesmo
+// jeito, sem repetir as checagens de toLocalPath.
+func (b *bridge) readFilePaths() (src, dst string, opts service.Options, msg string) {
+	s, err := toLocalPath(b.props.Value(keySrc).ToString())
+	if err != nil || s == "" {
+		return "", "", opts, pathMessage(err, "Escolha o arquivo de origem.")
+	}
+	d, err := toLocalPath(b.props.Value(keyDst).ToString())
+	if err != nil || d == "" {
+		return "", "", opts, pathMessage(err, "Escolha o arquivo de destino.")
+	}
+	opts = service.Options{
+		Overwrite: b.props.Value(keyOverwrite).ToBool(),
+		Armored:   b.props.Value(keyArmored).ToBool(),
+	}
+	return s, d, opts, ""
+}
+
+// keygen gera um par de chaves e o guarda no arquivo keyFile ou no keychain.
+//
+// Por que a chave privada não volta para a tela: só a pública (publicKey) é
+// devolvida. A privada fica no arquivo (0600) ou no keychain.
+//
+// Alternativa rejeitada: mostrar a chave privada para copiar. Ela ficaria na
+// memória do Qt e na área de transferência, sem proteção.
+func (b *bridge) keygen(toKeychain bool) {
+	kind, err := parseKind(b.props.Value(keyKind).ToString())
+	if err != nil {
+		b.setStatus(false, "error", "Escolha o tipo de chave.")
+		return
+	}
+	var dst string
+	if !toKeychain {
+		dst, err = toLocalPath(b.props.Value(keyKeyFile).ToString())
+		if err != nil || dst == "" {
+			b.setStatus(false, "error", pathMessage(err, "Escolha onde salvar a chave."))
+			return
+		}
+	}
+
+	b.runAsync(func() (outcome, error) {
+		pub, file, err := keys.Generate(kind)
+		if err != nil {
+			return outcome{}, err
+		}
+		defer file.Destroy()
+
+		if toKeychain {
+			if err := keychain.Save(pub, file.Bytes()); err != nil {
+				return outcome{}, err
+			}
+			return outcome{
+				msg:       "Chave criada e guardada no keychain do sistema.",
+				publicKey: pub,
+			}, nil
+		}
+
+		if err := keys.WriteFile(dst, file); err != nil {
+			if errors.Is(err, service.ErrExists) {
+				return outcome{}, errKeyFileExists
+			}
+			return outcome{}, err
+		}
+		return outcome{
+			msg:       "Chave criada: " + filepath.Base(dst) + ". Guarde esse arquivo em local seguro.",
+			publicKey: pub,
+		}, nil
+	})
+}
+
+// encryptKeys cifra o arquivo para as chaves públicas informadas.
+//
+// Como funciona: o texto dos destinatários é validado aqui, na thread principal
+// (é rápido e não é segredo). Se algo estiver errado, a tela mostra a causa e
+// nada é lido do disco. Se estiver certo, a cifra roda em goroutine.
+//
+// Atenção ao classic: chaves X25519 (age1…) não são pós-quânticas. A mensagem de
+// sucesso avisa quantas são, para o usuário decidir.
+func (b *bridge) encryptKeys() {
+	src, dst, opts, msg := b.readFilePaths()
+	if msg != "" {
+		b.setStatus(false, "error", msg)
+		return
+	}
+	rs, classic, err := agecrypt.ParseRecipientsText(b.props.Value(keyRecipients).ToString())
+	if err != nil {
+		b.setStatus(false, "error", describe(err))
+		return
+	}
+
+	b.runAsync(func() (outcome, error) {
+		if err := service.EncryptFileTo(src, dst, rs, opts); err != nil {
+			return outcome{}, err
+		}
+		m := "Criptografado: " + filepath.Base(dst)
+		if classic > 0 {
+			m += fmt.Sprintf(". Atenção: %d destinatário(s) usam chave clássica, sem proteção pós-quântica.", classic)
+		}
+		return outcome{msg: m}, nil
+	})
+}
+
+// decryptKeys descriptografa com uma chave privada. A chave vem de um arquivo
+// (identity) ou do keychain (keychainPub). Um dos dois, nunca os dois.
+//
+// Por que proibir os dois: deixa claro de onde veio a chave. Se o usuário escolheu
+// um arquivo e também digitou uma chave pública, o resultado seria ambíguo.
+//
+// Avisa se o arquivo de chave tem permissão para outros usuários, como o ssh.
+func (b *bridge) decryptKeys() {
+	src, dst, opts, msg := b.readFilePaths()
+	if msg != "" {
+		b.setStatus(false, "error", msg)
+		return
+	}
+
+	idPath := ""
+	if u := b.props.Value(keyIdentity).ToString(); u != "" {
+		p, err := toLocalPath(u)
+		if err != nil {
+			b.setStatus(false, "error", pathMessage(err, ""))
+			return
+		}
+		idPath = p
+	}
+	pub := strings.TrimSpace(b.props.Value(keyKeychainPub).ToString())
+
+	if idPath != "" && pub != "" {
+		b.setStatus(false, "error", "Use o arquivo de chave ou o keychain, não os dois.")
+		return
+	}
+	if idPath == "" && pub == "" {
+		b.setStatus(false, "error", "Escolha a chave privada ou informe a chave pública para buscar no keychain.")
+		return
+	}
+
+	b.runAsync(func() (outcome, error) {
+		ids, loose, err := loadIdentities(idPath, pub)
+		if err != nil {
+			return outcome{}, err
+		}
+		if err := service.DecryptFileWith(src, dst, ids, opts); err != nil {
+			return outcome{}, err
+		}
+		m := "Descriptografado: " + filepath.Base(dst)
+		if loose {
+			m += ". Atenção: a chave tem permissão aberta para outros usuários; use 600."
+		}
+		return outcome{msg: m}, nil
+	})
+}
+
+// loadIdentities carrega as chaves privadas do arquivo, ou do keychain se path
+// estiver vazio. Devolve também se o arquivo tem permissão aberta (só o caso do
+// arquivo; o keychain não tem esse aviso).
+//
+// Segurança: no caminho do keychain, o buffer protegido é destruído logo depois
+// de virar identidades. A biblioteca age ainda copia a chave no heap (limite
+// conhecido, ver o pacote keys).
+func loadIdentities(path, pub string) ([]age.Identity, bool, error) {
+	if path != "" {
+		return keys.LoadIdentities(path)
+	}
+	buf, err := keychain.Load(pub)
+	if err != nil {
+		return nil, false, err
+	}
+	defer buf.Destroy()
+	ids, err := keys.ParseIdentityContent(buf.Bytes())
+	return ids, false, err
+}
+
+// inspect lê o cabeçalho de um arquivo e devolve só o resumo das contagens.
+//
+// Não pede senha nem chave. O resumo é montado por agecrypt.Header.String, que
+// usa só contagens e frases fixas, nunca texto vindo do arquivo.
+func (b *bridge) inspect() {
+	p, err := toLocalPath(b.props.Value(keyInspectSrc).ToString())
+	if err != nil || p == "" {
+		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo para inspecionar."))
+		return
+	}
+	b.runAsync(func() (outcome, error) {
+		h, err := service.InspectFile(p)
+		if err != nil {
+			return outcome{}, err
+		}
+		return outcome{msg: "Cabeçalho lido.", inspect: h.String()}, nil
+	})
+}
+
+// parseKind converte o texto da tela no tipo de chave. Recusa valores
+// desconhecidos em vez de assumir um padrão em silêncio.
+func parseKind(s string) (keys.Kind, error) {
+	switch s {
+	case "hybrid":
+		return keys.Hybrid, nil
+	case "classic":
+		return keys.Classic, nil
+	}
+	return 0, keys.ErrUnknownKind
 }
 
 // toLocalPath converte a URL que o FileDialog devolve (file://...) em caminho local.
@@ -235,8 +546,8 @@ func pathMessage(err error, vazio string) string {
 // Regras:
 //   - Mensagens em português. Sem caminhos e sem conteúdo do arquivo.
 //   - errors.Is, porque o erro pode vir embrulhado (wrapped) por outra camada.
-//   - Senha curta, vazia ou longa usa err.Error(). Esse texto vem de agecrypt e
-//     precisa ser seguro, sem a senha.
+//   - Mensagens de validação (destinatários, senha) usam err.Error(). Esses textos
+//     são fixos no código e nunca repetem o que o usuário digitou.
 //   - Senha errada e arquivo inválido usam a mesma mensagem. Ela cobre os dois casos.
 //   - Erro não listado cai em "A operação falhou.". Isso esconde a causa real.
 //
@@ -252,11 +563,34 @@ func describe(err error) string {
 		return "A origem não é um arquivo comum."
 	case errors.Is(err, agecrypt.ErrDecrypt):
 		return "Senha incorreta ou arquivo inválido."
+	case errors.Is(err, agecrypt.ErrNoMatchingKey):
+		return "Nenhuma das chaves informadas abre este arquivo."
+	case errors.Is(err, agecrypt.ErrNotAge):
+		return agecrypt.ErrNotAge.Error()
 	case errors.Is(err, agecrypt.ErrPassphraseTooShort),
 		errors.Is(err, agecrypt.ErrBlankPassphrase),
 		errors.Is(err, agecrypt.ErrPassphraseTooLong),
-		errors.Is(err, agecrypt.ErrEmptyPassphrase):
+		errors.Is(err, agecrypt.ErrEmptyPassphrase),
+		errors.Is(err, agecrypt.ErrNoRecipients),
+		errors.Is(err, agecrypt.ErrTooManyRecipients),
+		errors.Is(err, agecrypt.ErrNoIdentities),
+		errors.Is(err, agecrypt.ErrRecipientsTextTooLarge),
+		errors.Is(err, agecrypt.ErrInvalidRecipient),
+		errors.Is(err, agecrypt.ErrPrivateKeyInRecipients),
+		errors.Is(err, agecrypt.ErrMixedRecipients):
 		return err.Error()
+	case errors.Is(err, keys.ErrInvalidKey),
+		errors.Is(err, keys.ErrNotRegular),
+		errors.Is(err, keys.ErrTooLarge),
+		errors.Is(err, keys.ErrUnknownKind),
+		errors.Is(err, keychain.ErrUnavailable),
+		errors.Is(err, keychain.ErrNotFound),
+		errors.Is(err, keychain.ErrTooLarge),
+		errors.Is(err, errKeyFileExists):
+		return err.Error()
+	case errors.Is(err, os.ErrNotExist):
+		// Sem o caminho: o erro do sistema costuma incluí-lo.
+		return "Arquivo não encontrado."
 	case errors.Is(err, os.ErrPermission):
 		return "Permissão negada no arquivo ou no diretório."
 	case errors.Is(err, syscall.ENOSPC):

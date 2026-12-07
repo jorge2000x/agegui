@@ -17,6 +17,10 @@ import org.kde.kirigami as Kirigami
 //     tela e o Alt+letra dependem disso.
 //   - Mensagens em Kirigami.InlineMessage, com tipo e cor pelo estado. Não é texto solto.
 //
+// Credencial: a página de Arquivos usa senha OU chaves, nunca os dois. Com chaves,
+// a senha não existe nesse fluxo: o QML só envia os destinatários ou a escolha da
+// chave privada, e o Go faz o resto.
+//
 // Por que tudo em um arquivo: o binário embute só Main.qml (go:embed). Para dividir
 // as páginas, o embed precisaria incluir *.qml. As páginas ficam como Component.
 Kirigami.ApplicationWindow {
@@ -40,10 +44,17 @@ Kirigami.ApplicationWindow {
     // dentro da página de criptografia e some quando o usuário sai dela.
     property string section: "encrypt" // "encrypt", "keys", "inspect" ou "about"
     property string mode: "encrypt"    // "encrypt" ou "decrypt"
+    property string credential: "pass" // "pass" (senha) ou "keys" (chaves públicas/privadas)
     property bool srcSet: false
     property bool dstSet: false
     property string srcName: ""
     property string dstName: ""
+    // Chave privada escolhida para descriptografar com chaves.
+    property bool identitySet: false
+    property string identityName: ""
+    // Arquivo escolhido na página Inspecionar.
+    property bool inspectSet: false
+    property string inspectName: ""
     // Erro de formulário vindo do próprio QML (ex.: Enter com arquivo não escolhido).
     property string formError: ""
 
@@ -120,6 +131,43 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Chave privada para descriptografar. Só guarda o caminho; o Go lê o arquivo.
+    FileDialog {
+        id: identityDialog
+        title: "Escolha o arquivo de chave privada"
+        fileMode: FileDialog.OpenFile
+        onAccepted: {
+            bridge.identity = String(selectedFile);
+            window.identitySet = true;
+            window.identityName = window.baseName(selectedFile);
+        }
+    }
+
+    // Destino de uma chave nova. Ao confirmar, a geração começa na hora: o usuário
+    // já escolheu o tipo e o destino, então não há outra decisão a tomar.
+    FileDialog {
+        id: keyFileDialog
+        title: "Salvar a chave privada como"
+        fileMode: FileDialog.SaveFile
+        onAccepted: {
+            bridge.keyFile = String(selectedFile);
+            bridge.run = "keygen";
+        }
+    }
+
+    // Arquivo a inspecionar. Ao confirmar, a leitura do cabeçalho começa na hora.
+    FileDialog {
+        id: inspectDialog
+        title: "Escolha o arquivo para inspecionar"
+        fileMode: FileDialog.OpenFile
+        onAccepted: {
+            bridge.inspectSrc = String(selectedFile);
+            window.inspectSet = true;
+            window.inspectName = window.baseName(selectedFile);
+            bridge.run = "inspect";
+        }
+    }
+
     // Barra de abas para os destinos principais. Os atalhos Ctrl+1..3 são os
     // atalhos das próprias ações (o HIG pede modificador + alfanumérico).
     header: Kirigami.NavigationTabBar {
@@ -191,9 +239,10 @@ Kirigami.ApplicationWindow {
             // Comprimento em caracteres (não em unidades UTF-16), como o Go conta.
             readonly property int passLength: Array.from(passField.text).length
 
-            // Erro de validação ao vivo. Ele bloqueia o botão e aparece na tela,
-            // antes do clique. O Go valida de novo; esta checagem só evita viagem inútil.
+            // Erro de validação ao vivo. Só vale para senha: com chaves, quem valida
+            // o texto dos destinatários é o Go, ao enviar.
             readonly property string inputError: {
+                if (window.credential !== "pass") return "";
                 if (window.mode === "encrypt" && passField.text.length > 0
                         && passLength < minPassphraseLength)
                     return "A senha precisa ter pelo menos " + minPassphraseLength + " caracteres.";
@@ -203,12 +252,20 @@ Kirigami.ApplicationWindow {
                 return "";
             }
 
+            // Com chaves, basta ter o que pedir: destinatários para cifrar, ou uma
+            // chave privada (arquivo ou chave pública para buscar no keychain).
+            readonly property bool keysReady: window.mode === "encrypt"
+                ? recipientsArea.text.trim().length > 0
+                : (window.identitySet || keychainPubField.text.trim().length > 0)
+
             // Só libera o envio quando tudo está certo. Sem isso o botão fica desabilitado.
             readonly property bool canRun: !window.busy
                 && window.srcSet && window.dstSet
-                && passField.text.length > 0
-                && inputError === ""
-                && (window.mode === "decrypt" || confirmField.text.length > 0)
+                && (window.credential === "keys"
+                    ? keysReady
+                    : (passField.text.length > 0
+                       && inputError === ""
+                       && (window.mode === "decrypt" || confirmField.text.length > 0)))
 
             // Limpa só as senhas. Os arquivos escolhidos continuam, porque o usuário
             // pode ter voltado de outra página sem querer.
@@ -220,10 +277,16 @@ Kirigami.ApplicationWindow {
                 gc();
             }
 
-            // Limpa tudo: senhas e a escolha de arquivos. Usado pela ação "Limpar campos".
-            // Não mexe em Sobrescrever e Saída em texto: são preferências, não dados.
+            // Limpa tudo: senhas, destinatários, chaves escolhidas e arquivos. Usado pela
+            // ação "Limpar campos". Não mexe em Sobrescrever, Saída em texto nem na
+            // credencial: são preferências, não dados.
             function clearAll() {
                 clearPasswords();
+                recipientsArea.clear();
+                keychainPubField.clear();
+                bridge.identity = "";
+                window.identitySet = false;
+                window.identityName = "";
                 bridge.src = "";
                 bridge.dst = "";
                 window.srcSet = false;
@@ -236,8 +299,11 @@ Kirigami.ApplicationWindow {
             // Envio. Chamado pelo botão, Enter e Ctrl+Enter. Se o formulário não está
             // pronto, explica o que falta, sem entregar nada ao Go.
             //
-            // Lê a senha UMA vez, define a operação e entrega ao Go, limpando os campos na mesma função.
-            // O Go limpa a chave "pass", protege a senha em memória travada e inicia a operação.
+            // Com senha: lê a senha UMA vez, define a operação e entrega ao Go, limpando
+            // os campos na mesma função. O Go limpa a chave "pass", protege a senha em
+            // memória travada e inicia a operação.
+            // Com chaves: envia os destinatários ou a escolha da chave privada e dispara
+            // a operação pela chave "run". Nenhuma senha passa por aqui.
             //
             // Limite: o QML e o Qt guardam cópias da senha que não podemos zerar.
             // Elas estão descritas em SECURITY.md.
@@ -248,6 +314,31 @@ Kirigami.ApplicationWindow {
                     window.formError = "Escolha a origem e o destino.";
                     return;
                 }
+
+                if (window.credential === "keys") {
+                    if (window.mode === "encrypt") {
+                        if (recipientsArea.text.trim().length === 0) {
+                            window.formError = "Informe pelo menos um destinatário.";
+                            return;
+                        }
+                        bridge.recipients = recipientsArea.text;
+                        bridge.run = "encrypt-keys";
+                    } else {
+                        const pub = keychainPubField.text.trim();
+                        if (window.identitySet && pub.length > 0) {
+                            window.formError = "Use o arquivo de chave ou o keychain, não os dois.";
+                            return;
+                        }
+                        if (!window.identitySet && pub.length === 0) {
+                            window.formError = "Escolha a chave privada ou informe a chave pública.";
+                            return;
+                        }
+                        bridge.keychainPub = pub;
+                        bridge.run = "decrypt-keys";
+                    }
+                    return;
+                }
+
                 if (passField.text.length === 0) {
                     window.formError = "Digite a senha.";
                     return;
@@ -328,6 +419,35 @@ Kirigami.ApplicationWindow {
                         }
                     }
 
+                    // Credencial: senha ou chaves. Radio, porque são caminhos exclusivos.
+                    ButtonGroup { id: credGroup }
+
+                    RowLayout {
+                        Kirigami.FormData.label: "Usar:"
+                        spacing: Kirigami.Units.largeSpacing
+
+                        RadioButton {
+                            text: "&Senha"
+                            checked: window.credential === "pass"
+                            enabled: !window.busy
+                            ButtonGroup.group: credGroup
+                            onToggled: { if (checked) window.credential = "pass"; }
+                        }
+                        RadioButton {
+                            text: "&Chaves"
+                            checked: window.credential === "keys"
+                            enabled: !window.busy
+                            ButtonGroup.group: credGroup
+                            onToggled: {
+                                if (!checked) return;
+                                window.credential = "keys";
+                                // Senha não tem papel neste modo: limpa para não ficar escondida.
+                                passField.clear();
+                                confirmField.clear();
+                            }
+                        }
+                    }
+
                     Kirigami.Separator {
                         Kirigami.FormData.isSection: true
                         Kirigami.FormData.label: "Arquivos"
@@ -400,9 +520,73 @@ Kirigami.ApplicationWindow {
                         onToggled: window.armored = checked
                     }
 
+                    // ----- Credencial: chaves, ao criptografar -----
+
+                    Kirigami.Separator {
+                        Kirigami.FormData.isSection: true
+                        Kirigami.FormData.label: "Destinatários"
+                        visible: window.credential === "keys" && window.mode === "encrypt"
+                    }
+
+                    // Chaves públicas (age1… ou age1pq1…). Públicas, então podem ser coladas
+                    // sem cuidado especial. O Go valida o texto ao enviar.
+                    TextArea {
+                        id: recipientsArea
+                        Kirigami.FormData.label: "Chaves públicas:"
+                        Layout.fillWidth: true
+                        implicitHeight: Kirigami.Units.gridUnit * 6
+                        visible: window.credential === "keys" && window.mode === "encrypt"
+                        enabled: !window.busy
+                        placeholderText: "age1pq1… (uma por linha)"
+                        wrapMode: TextArea.WrapAnywhere
+                        font.family: "monospace"
+                    }
+
+                    // ----- Credencial: chave privada, ao descriptografar -----
+
+                    Kirigami.Separator {
+                        Kirigami.FormData.isSection: true
+                        Kirigami.FormData.label: "Chave privada"
+                        visible: window.credential === "keys" && window.mode === "decrypt"
+                    }
+
+                    RowLayout {
+                        Kirigami.FormData.label: "Arquivo de chave:"
+                        spacing: Kirigami.Units.smallSpacing
+                        visible: window.credential === "keys" && window.mode === "decrypt"
+
+                        Button {
+                            text: "Escolher &chave privada…"
+                            icon.name: "document-open"
+                            enabled: !window.busy
+                            onClicked: identityDialog.open()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            text: window.identitySet ? window.identityName : "nenhuma chave escolhida"
+                            opacity: window.identitySet ? 1 : 0.6
+                        }
+                    }
+
+                    // Alternativa ao arquivo: a chave está no keychain. Só a chave pública
+                    // é digitada aqui; o segredo vem do keychain pelo Go.
+                    TextField {
+                        id: keychainPubField
+                        Kirigami.FormData.label: "Ou chave pública:"
+                        Layout.fillWidth: true
+                        placeholderText: "age1… (a chave está no keychain)"
+                        visible: window.credential === "keys" && window.mode === "decrypt"
+                        enabled: !window.busy
+                        font.family: "monospace"
+                    }
+
+                    // ----- Credencial: senha -----
+
                     Kirigami.Separator {
                         Kirigami.FormData.isSection: true
                         Kirigami.FormData.label: "Senha"
+                        visible: window.credential === "pass"
                     }
 
                     // Enter: ao criptografar, vai para a confirmação. Ao descriptografar, envia.
@@ -412,6 +596,7 @@ Kirigami.ApplicationWindow {
                         Layout.fillWidth: true
                         // Pede ao teclado virtual e ao corretor para não guardar nem sugerir a senha.
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                        visible: window.credential === "pass"
                         enabled: !window.busy
                         onAccepted: {
                             if (window.mode === "encrypt") confirmField.forceActiveFocus();
@@ -419,13 +604,13 @@ Kirigami.ApplicationWindow {
                         }
                     }
 
-                    // Só existe ao criptografar. Enter envia.
+                    // Só existe ao criptografar com senha. Enter envia.
                     Kirigami.PasswordField {
                         id: confirmField
                         Kirigami.FormData.label: "Confirme a senha:"
                         Layout.fillWidth: true
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                        visible: window.mode === "encrypt"
+                        visible: window.credential === "pass" && window.mode === "encrypt"
                         enabled: !window.busy
                         onAccepted: page.run()
                     }
@@ -469,40 +654,222 @@ Kirigami.ApplicationWindow {
     }
 
     // ---------------------------------------------------------------
-    // Páginas ainda não implementadas. Cada uma diz o que virá (HIG: placeholder
-    // com explicação, em vez de tela vazia). Os destinos já existem, então a
-    // navegação não muda quando as funções chegarem.
+    // Página: chaves. Gerar um par, guardar a privada em arquivo ou no keychain,
+    // e mostrar só a pública.
     // ---------------------------------------------------------------
     Component {
         id: keysPage
 
-        Kirigami.Page {
+        Kirigami.ScrollablePage {
+            id: keysPageRoot
             objectName: "keys"
             title: "Chaves"
 
-            Kirigami.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.largeSpacing * 2
-                icon.name: "dialog-password"
-                text: "Chaves ainda não estão disponíveis"
-                explanation: "Em breve: gerar um par de chaves X25519 e salvar a identidade em um arquivo."
+            Item {
+                implicitHeight: keysCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+
+                ColumnLayout {
+                    id: keysCol
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: Kirigami.Units.largeSpacing
+                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        visible: true
+                        type: Kirigami.MessageType.Information
+                        text: "A chave privada é um segredo. Guarde-a em local seguro: sem ela, os arquivos cifrados para esta chave não podem ser abertos."
+                    }
+
+                    Kirigami.FormLayout {
+                        Layout.fillWidth: true
+
+                        // Tipo. Radio, porque é uma escolha exclusiva. A híbrida é o padrão.
+                        ButtonGroup { id: kindGroup }
+
+                        ColumnLayout {
+                            Kirigami.FormData.label: "Tipo:"
+                            spacing: Kirigami.Units.smallSpacing
+
+                            RadioButton {
+                                id: hybridRadio
+                                text: "&Híbrida (pós-quântica, recomendada)"
+                                checked: true
+                                enabled: !window.busy
+                                ButtonGroup.group: kindGroup
+                                onToggled: { if (checked) bridge.kind = "hybrid"; }
+                            }
+                            RadioButton {
+                                id: classicRadio
+                                text: "&Clássica (compatível com age antigo)"
+                                enabled: !window.busy
+                                ButtonGroup.group: kindGroup
+                                onToggled: { if (checked) bridge.kind = "classic"; }
+                            }
+                        }
+
+                        // Só aparece com a clássica escolhida: ela não resiste a um computador quântico.
+                        Kirigami.InlineMessage {
+                            Layout.fillWidth: true
+                            visible: classicRadio.checked
+                            type: Kirigami.MessageType.Warning
+                            text: "Chaves clássicas não resistem a um computador quântico futuro. Use só se o destinatário não puder usar a híbrida."
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Button {
+                            text: "Gerar e salvar em &arquivo…"
+                            icon.name: "document-save"
+                            enabled: !window.busy
+                            onClicked: keyFileDialog.open()
+                        }
+                        Button {
+                            text: "Gerar e guardar no &keychain"
+                            icon.name: "dialog-password"
+                            enabled: !window.busy
+                            onClicked: bridge.run = "keygen-keychain"
+                        }
+                        BusyIndicator {
+                            running: window.busy
+                            visible: window.busy
+                            implicitHeight: Kirigami.Units.iconSizes.medium
+                            implicitWidth: implicitHeight
+                        }
+                    }
+
+                    Kirigami.Heading {
+                        level: 3
+                        text: "Chave pública"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        // Só leitura: a chave pública é gerada pelo Go e copiada daqui. A privada
+                        // nunca chega a esta tela.
+                        TextField {
+                            id: pubField
+                            Layout.fillWidth: true
+                            readOnly: true
+                            font.family: "monospace"
+                            text: bridge.publicKey ? String(bridge.publicKey) : ""
+                            placeholderText: "aparece aqui depois de criar a chave"
+                        }
+                        Button {
+                            text: "&Copiar"
+                            icon.name: "edit-copy"
+                            enabled: pubField.text.length > 0
+                            onClicked: {
+                                pubField.selectAll();
+                                pubField.copy();
+                                pubField.deselect();
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        opacity: 0.7
+                        text: "A chave pública pode ser compartilhada: é com ela que outra pessoa cifra arquivos para você."
+                    }
+
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        visible: window.message.length > 0
+                        text: window.message
+                        type: window.opState === "error"
+                              ? Kirigami.MessageType.Error
+                              : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
+                    }
+                }
             }
         }
     }
 
+    // ---------------------------------------------------------------
+    // Página: inspecionar. Lê só o cabeçalho; nada é descriptografado.
+    // ---------------------------------------------------------------
     Component {
         id: inspectPage
 
-        Kirigami.Page {
+        Kirigami.ScrollablePage {
+            id: inspectPageRoot
             objectName: "inspect"
             title: "Inspecionar"
 
-            Kirigami.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.largeSpacing * 2
-                icon.name: "document-properties"
-                text: "Inspeção ainda não está disponível"
-                explanation: "Em breve: ver o método e os destinatários de um arquivo criptografado, sem pedir a senha."
+            Item {
+                implicitHeight: insCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+
+                ColumnLayout {
+                    id: insCol
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: Kirigami.Units.largeSpacing
+                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        visible: true
+                        type: Kirigami.MessageType.Information
+                        text: "Mostra só o tipo e a quantidade de destinatários. A chave pública de cada um não fica gravada no arquivo, então não aparece aqui. Nada é descriptografado."
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Button {
+                            text: "Escolher &arquivo…"
+                            icon.name: "document-open"
+                            enabled: !window.busy
+                            onClicked: inspectDialog.open()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            text: window.inspectSet ? window.inspectName : "nenhum arquivo escolhido"
+                            opacity: window.inspectSet ? 1 : 0.6
+                        }
+                        BusyIndicator {
+                            running: window.busy
+                            visible: window.busy
+                            implicitHeight: Kirigami.Units.iconSizes.medium
+                            implicitWidth: implicitHeight
+                        }
+                    }
+
+                    // Resultado: só contagens montadas pelo Go, sem texto vindo do arquivo.
+                    Kirigami.Heading {
+                        level: 3
+                        visible: resultLabel.text.length > 0
+                        text: "Destinatários"
+                    }
+                    Label {
+                        id: resultLabel
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: text.length > 0
+                        text: bridge.inspectResult ? String(bridge.inspectResult) : ""
+                    }
+
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        visible: window.message.length > 0
+                        text: window.message
+                        type: window.opState === "error"
+                              ? Kirigami.MessageType.Error
+                              : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
+                    }
+                }
             }
         }
     }
