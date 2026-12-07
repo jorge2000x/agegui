@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/awnumar/memguard"
@@ -61,11 +63,10 @@ func main() {
 
 	engine := qml.NewQQmlApplicationEngine()
 	br := newBridge()
-	defer br.Close()
 	engine.RootContext().SetContextProperty("bridge", br.props.QObject)
 	engine.RootContext().SetContextProperty2("appName", qt.NewQVariant14("agegui"))
 	engine.RootContext().SetContextProperty2("appVersion", qt.NewQVariant14(appVersion))
-	engine.RootContext().SetContextProperty2("goVersion", qt.NewQVariant14(fmt.Sprintf("Go %s", goRuntimeVersion())))
+	engine.RootContext().SetContextProperty2("goVersion", qt.NewQVariant14("Go "+strings.TrimPrefix(runtime.Version(), "go")))
 
 	engine.LoadData(mainQML)
 	if len(engine.RootObjects()) == 0 {
