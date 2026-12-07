@@ -39,7 +39,15 @@ anterior (`internal/secmem`) foi removida desta versão; ela continua na branch
 | Zeragem do `[]byte` de origem quando a proteção falha | `receivePassphrase` (`memguard.WipeBytes`) |
 | Zeragem dos buffers de E/S usados nos fluxos | `EncryptStream`, `DecryptStream` (`memguard.WipeBytes`) |
 | Senha vive num único buffer protegido; `agecrypt` e `service` só leem (buffer emprestado), e o dono o destrói | `cmd/agegui/bridge.go` (`startOperation`), `internal/service`, `internal/agecrypt` |
-| Sem cópia extra para a API do age (string aponta para memória travada) | `passString` |
+| Senha passada ao age sem cópia do app (string aponta para memória travada; a cópia interna do age não é zerável, ver limitação 1) | `passString` |
+| Chave privada lida em memória travada e zerada ao fim | `keys.LoadIdentities`, `keys.Generate` |
+| Chave privada nunca vai para a tela: a GUI só mostra a chave pública | `cmd/agegui/Main.qml` (`pubField`), `cmd/agegui/bridge.go` |
+| Chave privada gerada gravada com permissão 0600, sem sobrescrever | `keys.WriteFile` → `service.WriteNew` |
+| Aviso se o arquivo de chave tiver permissão aberta (ex.: 0644) | `keys.LoadIdentities` |
+| Chave no keychain: enviada por stdin e lida por stdout, nunca em argv | `internal/keychain` (`secret-tool`) |
+| Erro de conteúdo de chave não ecoa a linha inválida | `keys.ParseIdentityContent` (`ErrInvalidKey`) |
+| Chave privada colada no campo de destinatários é recusada, sem eco | `agecrypt.ParseRecipientsText` (`ErrPrivateKeyInRecipients`) |
+| Senha errada e chave que não casa têm erros separados, sem revelar segredo | `agecrypt.decryptCore`, `DecryptStream`, `DecryptWithIdentities` |
 | Sem core dumps (`RLIMIT_CORE = 0`) | `memguard`, na inicialização do pacote |
 | Páginas do segredo excluídas de core dumps (`MADV_DONTDUMP`) | `memguard` (via `memcall`, só Linux) |
 | Processo não legível por ptrace nem por `/proc/<pid>/mem` (`PR_SET_DUMPABLE = 0`) | `cmd/agegui/harden_linux.go` |
@@ -119,6 +127,33 @@ como perdidos não são cobertos hoje.
 10. **Operação não é cancelável nem esperada no fechamento.** O app recusa fechar
     durante uma operação (QML e Go com `busy`). `bridge.Close` não espera a
     goroutine, porque isso travaria: ela precisa da thread principal.
+11. **A biblioteca age também copia a chave privada** em strings imutáveis no heap
+    (`ParseIdentities` e `X25519Identity.String()`). Mesma situação da senha: a
+    cópia não pode ser zerada pelo app.
+12. **Buffers internos do age não são zerados.** `stream.DecryptReader` mantém um
+    buffer de 64 KiB com texto claro (`out`) e `stream.EncryptWriter` um
+    `bytes.Buffer`. O app zera só os próprios buffers de cópia.
+13. **Page cache e swap.** O texto claro de arquivos passa pelo page cache do
+    kernel e pode ir para a swap sem criptografia. Pelo espaço do usuário não há
+    como impedir isso; a mitigação é a criptografia de swap do sistema.
+14. **Temporários órfãos.** Se o processo morrer por SIGKILL ou queda de energia, o
+    temporário de saída (`.<nome><aleatório>`, 0600) pode ficar no disco com texto
+    claro parcial. Não há varredura na inicialização. A alternativa robusta é
+    `O_TMPFILE` + `linkat` (Linux), ainda não implementada.
+15. **Durabilidade.** Não há `fsync` do diretório pai depois do rename. Em queda de
+    energia, o arquivo final pode não aparecer.
+16. **Keychain fora do controle do app.** `secret-tool`, libsecret e o D-Bus mantêm
+    cópias do segredo que o app não zera. O pipe do kernel também passa o segredo
+    em trânsito. O app garante só os próprios buffers.
+17. **Qt/QML e bridge.** Senha e chaves que passam pelo QML ficam em `QVariant`
+    (cópia do `QQmlPropertyMap`) e em strings Go criadas por `value.ToString()`
+    (`handlePassphrase`), que não são zeráveis. Por isso a senha é o único segredo
+    digitado na tela. Chaves privadas entram só por arquivo ou keychain, nunca
+    por campo de texto. O campo de destinatários aceita apenas chaves públicas.
+18. **Decisão sobre `unsafe` em `passString`.** A conversão `unsafe.String` é
+    mantida de propósito: `string(b)` criaria uma cópia não travada e não zerável,
+    o que aumentaria a exposição. A cópia interna do age (limitação 1) existe de
+    qualquer forma, então a conversão não é a origem do risco.
 
 ## Testes
 
