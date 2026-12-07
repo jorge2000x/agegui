@@ -18,11 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 
 	"github.com/awnumar/memguard"
 	"github.com/google/renameio/v2"
@@ -181,20 +179,8 @@ func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reade
 // publish coloca o temporário no lugar de dst.
 //
 // Com Overwrite, a troca é um rename atômico (CloseAtomicallyReplace): o destino
-// antigo é substituído de uma vez.
-//
-// Sem Overwrite, usamos link(2) em vez de rename. link falha se dst já existir,
-// então um arquivo que apareça durante a criptografia não é substituído. Isso
-// fecha a janela de corrida (item 2.2 da revisão). Depois do link, o nome
-// temporário é removido; o conteúdo continua em dst.
-//
-// Limite: link não existe em todo sistema de arquivos (FAT, exFAT). Nesse caso,
-// voltamos a checar a existência e a fazer rename. Esse caminho tem a corrida
-// descrita em transform.
-//
-// Se o link dá certo e a remoção do temporário falha, a operação devolve o erro
-// mesmo com dst gravado. Cleanup tenta remover o temporário de novo. Caso raro:
-// o temporário fica na pasta de destino, com o mesmo conteúdo de dst.
+// antigo é substituído de uma vez. Sem Overwrite, delega para publishNoOverwrite
+// (renameat2 com RENAME_NOREPLACE no Linux; link+remove nos demais sistemas).
 func publish(tmp *renameio.PendingFile, dst string, overwrite bool) error {
 	if overwrite {
 		if err := tmp.CloseAtomicallyReplace(); err != nil {
@@ -209,27 +195,5 @@ func publish(tmp *renameio.PendingFile, dst string, overwrite bool) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("fechando o temporário: %w", err)
 	}
-	name := tmp.Name()
-
-	err := os.Link(name, dst)
-	if err == nil {
-		if err := os.Remove(name); err != nil {
-			return fmt.Errorf("removendo o temporário: %w", err)
-		}
-		return nil
-	}
-	if errors.Is(err, fs.ErrExist) {
-		return ErrExists
-	}
-	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EXDEV) {
-		// Sem hard link neste sistema de arquivos. Checagem e rename, com a corrida.
-		if _, statErr := os.Lstat(dst); statErr == nil {
-			return ErrExists
-		}
-		if err := os.Rename(name, dst); err != nil {
-			return fmt.Errorf("finalizando o destino: %w", err)
-		}
-		return nil
-	}
-	return fmt.Errorf("finalizando o destino: %w", err)
+	return publishNoOverwrite(tmp.Name(), dst)
 }
