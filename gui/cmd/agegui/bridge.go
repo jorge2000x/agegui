@@ -205,7 +205,6 @@ func toLocalPath(s string) (string, error) {
 		return "", nil
 	}
 	u := qt.QUrl_FromUserInput(s)
-	defer u.Delete()
 	if !u.IsLocalFile() {
 		return "", errNotLocal
 	}
