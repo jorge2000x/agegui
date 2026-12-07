@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awnumar/memguard"
-
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
@@ -89,9 +87,11 @@ func TestLoadIdentitiesWarnsOnLoosePerms(t *testing.T) {
 	}
 }
 
-func TestParseSecretRejectsWithoutEcho(t *testing.T) {
+// Um conteúdo inválido não pode aparecer na mensagem de erro: a biblioteca pode
+// citar a linha, então o erro original é trocado por ErrInvalidKey.
+func TestParseIdentityContentRejectsWithoutEcho(t *testing.T) {
 	garbage := []byte("AGE-SECRET-KEY-1 isto-nao-e-valido")
-	_, err := ParseSecret(garbage)
+	_, err := ParseIdentityContent(garbage)
 	if !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("esperado ErrInvalidKey, veio %v", err)
 	}
@@ -100,21 +100,29 @@ func TestParseSecretRejectsWithoutEcho(t *testing.T) {
 	}
 }
 
+// O conteúdo de Generate tem que ser lido de volta pelo mesmo caminho que o
+// LoadIdentities usa: é o teste de ida e volta do arquivo de chave.
+func TestGeneratedContentParsesBack(t *testing.T) {
+	pub, file, err := Generate(Classic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Destroy()
+	ids, err := ParseIdentityContent(file.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("esperada 1 identidade, veio %d", len(ids))
+	}
+	got, ok := PublicKey(file.Bytes())
+	if !ok || got != pub {
+		t.Fatal("chave pública do arquivo não bate com a devolvida")
+	}
+}
+
 func TestLoadIdentitiesRejectsDirectory(t *testing.T) {
 	if _, _, err := LoadIdentities(t.TempDir()); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("esperado ErrNotRegular, veio %v", err)
 	}
-}
-
-// Garante que o buffer protegido é destruível, como o resto do app.
-func TestGeneratedBufferIsMemguard(t *testing.T) {
-	_, file, err := Generate(Hybrid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Size() == 0 {
-		t.Fatal("buffer vazio")
-	}
-	file.Destroy()
-	var _ *memguard.LockedBuffer = file
 }
