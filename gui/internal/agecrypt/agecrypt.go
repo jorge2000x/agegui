@@ -92,23 +92,6 @@ var (
 	ErrDecrypt = errors.New("não foi possível descriptografar: senha incorreta ou arquivo inválido")
 )
 
-// SetWorkFactorsForTesting troca os fatores de custo do scrypt e devolve a função
-// que restaura os valores anteriores. Use somente em testes: em produção, mantenha
-// os padrões.
-//
-// Por que existe: os testes ficam no pacote tests/, que é outro pacote e não
-// enxerga variáveis internas. Alternativa: manter os testes dentro do pacote.
-// Foi rejeitada, porque o pedido foi uma pasta exclusiva para testes.
-//
-// Risco: a função é exportada, então código de produção também pode chamá-la.
-// Ela mexe em variáveis globais sem trava. Não chame enquanto houver criptografia
-// rodando.
-func SetWorkFactorsForTesting(enc, maxDec int) (restore func()) {
-	oldEnc, oldMax := encryptWorkFactor, maxDecryptWorkFactor
-	encryptWorkFactor, maxDecryptWorkFactor = enc, maxDec
-	return func() { encryptWorkFactor, maxDecryptWorkFactor = oldEnc, oldMax }
-}
-
 // passphraseBytes valida a senha emprestada e devolve seus bytes. Não zera nada:
 // o buffer pertence ao chamador, que o destrói. As regras extras (mínimo, só
 // espaços, limite máximo) valem só ao criptografar. Buffer nil conta como senha vazia.
