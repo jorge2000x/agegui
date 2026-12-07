@@ -43,8 +43,8 @@ jobs:
       - name: Build
         run: |
           mkdir -p dist
+          # Main.qml vai embutido no binário (go:embed); não há mais cópia ao lado.
           go build -v -o dist/agegui ./cmd/agegui
-          cp cmd/agegui/Main.qml dist/
 
       - name: Smoke test da interface (offscreen)
         # A GUI deve continuar rodando até o timeout (código 124). Qualquer erro de

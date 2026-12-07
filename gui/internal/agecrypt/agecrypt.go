@@ -8,9 +8,13 @@
 // Um KDF próprio (como argon2) exigiria um formato novo, e criptografia feita à
 // mão é arriscada.
 //
-// A senha fica em memória protegida (secmem). Quem cria o buffer da senha é quem
-// o destrói; este pacote só lê. Alternativa rejeitada: receber []byte e zerar.
-// Isso causou um crash (SIGSEGV) quando o buffer era somente leitura.
+// A senha fica em memória protegida (memguard). Quem cria o buffer da senha é
+// quem o destrói; este pacote só lê. Alternativa rejeitada: receber []byte e
+// zerar. Isso causou um crash (SIGSEGV) quando o buffer era somente leitura.
+//
+// Os atalhos para dados já em memória (EncryptBytes e DecryptBytes) não existem
+// aqui. Em produção, só o caminho por fluxo (EncryptStream e DecryptStream) é
+// usado. Os testes têm os seus próprios atalhos.
 //
 // Limite: o age copia a senha no heap do Go, e essa cópia não pode ser apagada.
 package agecrypt
@@ -28,7 +32,7 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/armor"
 
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
+	"github.com/awnumar/memguard"
 )
 
 const (
@@ -38,7 +42,8 @@ const (
 	MinPassphraseLength = 12
 
 	// MaxPassphraseLength limita o tamanho da senha em bytes (não em caracteres).
-	// Evita entradas enormes. Vale ao criptografar e ao descriptografar.
+	// Evita entradas enormes. Vale só ao criptografar: ao descriptografar, uma
+	// senha longa cai em ErrDecrypt, como uma senha errada qualquer.
 	MaxPassphraseLength = 4096
 
 	// streamCopyBufSize é o tamanho do buffer de cópia em streaming.
@@ -106,9 +111,12 @@ func SetWorkFactorsForTesting(enc, maxDec int) (restore func()) {
 
 // passphraseBytes valida a senha emprestada e devolve seus bytes. Não zera nada:
 // o buffer pertence ao chamador, que o destrói. As regras extras (mínimo, só
-// espaços) valem só ao criptografar.
-func passphraseBytes(pass *secmem.Buffer, encrypting bool) ([]byte, error) {
-	b := pass.Bytes() // aceita nil: Bytes() de um buffer nil devolve nil
+// espaços, limite máximo) valem só ao criptografar. Buffer nil conta como senha vazia.
+func passphraseBytes(pass *memguard.LockedBuffer, encrypting bool) ([]byte, error) {
+	if pass == nil {
+		return nil, ErrEmptyPassphrase
+	}
+	b := pass.Bytes() // buffer destruído dá slice vazio, que cai em ErrEmptyPassphrase
 	if err := checkPassphrase(b, encrypting); err != nil {
 		return nil, err
 	}
@@ -116,16 +124,19 @@ func passphraseBytes(pass *secmem.Buffer, encrypting bool) ([]byte, error) {
 }
 
 // checkPassphrase aplica as regras da senha.
-// Ao descriptografar, só checa vazio e tamanho máximo. A regra de mínimo serve
-// para criar arquivos novos, não para abrir os existentes.
+//
+// Ao descriptografar, só checa vazio. As regras de criação (mínimo, espaços, teto
+// de tamanho) servem para criar arquivos novos, não para abrir os existentes.
+// Uma senha que não passaria na criação recebe o mesmo ErrDecrypt de uma senha
+// errada, sem revelar o motivo.
 func checkPassphrase(pass []byte, encrypting bool) error {
 	if len(pass) == 0 {
 		return ErrEmptyPassphrase
 	}
-	if len(pass) > MaxPassphraseLength {
-		return ErrPassphraseTooLong
-	}
 	if encrypting {
+		if len(pass) > MaxPassphraseLength {
+			return ErrPassphraseTooLong
+		}
 		if len(bytes.TrimSpace(pass)) == 0 {
 			return ErrBlankPassphrase
 		}
@@ -166,7 +177,7 @@ func hasArmorHeader(head []byte) bool {
 // usar temporário (ver service).
 //
 // scryptSem limita a uma derivação por vez. O custo vem de encryptWorkFactor.
-func EncryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer, armored bool) error {
+func EncryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, armored bool) error {
 	b, err := passphraseBytes(pass, true)
 	if err != nil {
 		return err
@@ -195,7 +206,7 @@ func EncryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer, armored bo
 	}
 
 	scratch := make([]byte, streamCopyBufSize)
-	defer secmem.WipeSlice(scratch)
+	defer memguard.WipeBytes(scratch)
 
 	if _, err := io.CopyBuffer(w, src, scratch); err != nil {
 		return fmt.Errorf("criptografando: %w", err)
@@ -223,7 +234,7 @@ func EncryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer, armored bo
 //
 // O teto de custo é maxDecryptWorkFactor. Erros de E/S e erros de senha ou
 // arquivo são separados por decryptFailure.
-func DecryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer) error {
+func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) error {
 	b, err := passphraseBytes(pass, false)
 	if err != nil {
 		return err
@@ -256,7 +267,7 @@ func DecryptStream(dst io.Writer, src io.Reader, pass *secmem.Buffer) error {
 	}
 
 	scratch := make([]byte, streamCopyBufSize)
-	defer secmem.WipeSlice(scratch)
+	defer memguard.WipeBytes(scratch)
 
 	if _, err := io.CopyBuffer(wt, r, scratch); err != nil {
 		return decryptFailure(rt, wt)
@@ -304,54 +315,4 @@ func (t *trackingWriter) Write(p []byte) (int, error) {
 		t.err = err
 	}
 	return n, err
-}
-
-// EncryptBytes criptografa plain com a senha e devolve o resultado em armadura
-// ASCII. pass é emprestado: quem o criou o destrói.
-//
-// Atalho para dados que já estão em memória. A saída inteira fica na RAM. Para
-// arquivos grandes, use EncryptStream.
-func EncryptBytes(plain []byte, pass *secmem.Buffer) ([]byte, error) {
-	var out bytes.Buffer
-	if err := EncryptStream(&out, bytes.NewReader(plain), pass, true); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
-}
-
-// lazyPreallocBuffer é um bytes.Buffer que reserva espaço na primeira escrita.
-// Por que: sem reserva, cada crescimento copia o texto claro para outro lugar do
-// heap, e essas cópias não podem ser apagadas. hint é o tamanho esperado. O texto
-// claro é menor que o cifrado, então hint = tamanho do cifrado basta.
-type lazyPreallocBuffer struct {
-	buf     bytes.Buffer
-	hint    int
-	started bool
-}
-
-func (l *lazyPreallocBuffer) Write(p []byte) (int, error) {
-	if !l.started {
-		l.started = true
-		if l.hint > len(p) {
-			l.buf.Grow(l.hint)
-		}
-	}
-	return l.buf.Write(p)
-}
-
-// DecryptBytes descriptografa ciphertext (binário ou em armadura).
-// Só devolve o texto claro se o arquivo inteiro foi autenticado; em qualquer
-// erro, nenhum texto claro é retornado e o buffer interno é zerado até cap.
-// O chamador deve zerar o slice retornado (secmem.WipeSlice) quando terminar.
-// pass é emprestado: quem o criou o destrói.
-//
-// Usa lazyPreallocBuffer para evitar cópias do texto claro. Atalho para dados
-// em memória: para arquivos grandes, use DecryptStream.
-func DecryptBytes(ciphertext []byte, pass *secmem.Buffer) ([]byte, error) {
-	out := &lazyPreallocBuffer{hint: len(ciphertext)}
-	if err := DecryptStream(out, bytes.NewReader(ciphertext), pass); err != nil {
-		secmem.WipeSlice(out.buf.Bytes())
-		return nil, err
-	}
-	return out.buf.Bytes(), nil
 }

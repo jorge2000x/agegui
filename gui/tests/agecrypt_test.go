@@ -3,30 +3,52 @@ package tests
 import (
 	"bytes"
 	"errors"
-	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
 	"io"
 	"strings"
 	"testing"
 
 	"filippo.io/age/armor"
 
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
+	"github.com/awnumar/memguard"
+
+	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
 )
 
 // testPass é a senha padrão dos testes. Use esta quando o teste não trata de senha.
 const testPass = "senha-de-teste-longa"
 
-// pw cria um buffer seguro com a senha, do mesmo jeito que a GUI faz.
-// O buffer é destruído quando o teste termina, mesmo que ele falhe.
-// Se a criação falhar, o teste para aqui.
-func pw(t *testing.T, s string) *secmem.Buffer {
+// pw cria o buffer da senha do mesmo jeito que a GUI faz: memguard, que já sai
+// congelado (somente leitura). O buffer é destruído quando o teste termina, mesmo
+// que ele falhe.
+func pw(t *testing.T, s string) *memguard.LockedBuffer {
 	t.Helper()
-	b, err := secmem.FromBytes([]byte(s))
-	if err != nil {
-		t.Fatalf("secmem.FromBytes: %v", err)
+	b := memguard.NewBufferFromBytes([]byte(s))
+	if b.Size() == 0 {
+		t.Fatal("memguard.NewBufferFromBytes falhou")
 	}
 	t.Cleanup(b.Destroy)
 	return b
+}
+
+// encryptBytes e decryptBytes são atalhos só para os testes, sobre
+// EncryptStream e DecryptStream. Não existem no pacote de produção: o app usa
+// sempre o caminho por fluxo. Os atalhos deixam os testes curtos.
+// Em caso de erro, decryptBytes devolve nil, para o teste conferir que não há
+// texto claro.
+func encryptBytes(plain []byte, pass *memguard.LockedBuffer) ([]byte, error) {
+	var out bytes.Buffer
+	if err := agecrypt.EncryptStream(&out, bytes.NewReader(plain), pass, true); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func decryptBytes(ciphertext []byte, pass *memguard.LockedBuffer) ([]byte, error) {
+	var out bytes.Buffer
+	if err := agecrypt.DecryptStream(&out, bytes.NewReader(ciphertext), pass); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // fastParams baixa o custo do scrypt só durante este teste.
@@ -46,17 +68,17 @@ func TestRoundTripArmored(t *testing.T) {
 	fastParams(t, 10, 20)
 	msg := []byte("segredo do agegui")
 
-	enc, err := agecrypt.EncryptBytes(msg, pw(t, testPass))
+	enc, err := encryptBytes(msg, pw(t, testPass))
 	if err != nil {
-		t.Fatalf("agecrypt.EncryptBytes: %v", err)
+		t.Fatalf("encryptBytes: %v", err)
 	}
 	if !bytes.HasPrefix(enc, []byte(armor.Header)) {
 		t.Fatalf("saída sem armadura age: %q", enc[:min(len(enc), 40)])
 	}
 
-	dec, err := agecrypt.DecryptBytes(enc, pw(t, testPass))
+	dec, err := decryptBytes(enc, pw(t, testPass))
 	if err != nil {
-		t.Fatalf("agecrypt.DecryptBytes: %v", err)
+		t.Fatalf("decryptBytes: %v", err)
 	}
 	if !bytes.Equal(dec, msg) {
 		t.Fatalf("round-trip: got %q, want %q", dec, msg)
@@ -92,30 +114,60 @@ func TestRoundTripBinaryStream(t *testing.T) {
 // Isso mostraria, para quem vê o arquivo, que a mensagem se repete.
 func TestEncryptionIsRandomized(t *testing.T) {
 	fastParams(t, 10, 20)
-	a, _ := agecrypt.EncryptBytes([]byte("mesma mensagem"), pw(t, testPass))
-	b, _ := agecrypt.EncryptBytes([]byte("mesma mensagem"), pw(t, testPass))
+	a, _ := encryptBytes([]byte("mesma mensagem"), pw(t, testPass))
+	b, _ := encryptBytes([]byte("mesma mensagem"), pw(t, testPass))
 	if bytes.Equal(a, b) {
 		t.Fatal("duas criptografias idênticas: falta aleatoriedade (salt/nonce)")
 	}
 }
 
 // TestPassphraseRules confere as regras de senha. Senha vazia e senha curta
-// são recusadas com erro próprio. A regra vale ao criptografar e ao descriptografar.
+// são recusadas com erro próprio. A regra de vazio vale ao criptografar e ao
+// descriptografar. O mínimo vale só ao criptografar (ver TestShortPassphraseOnDecryptIsGeneric).
 func TestPassphraseRules(t *testing.T) {
 	fastParams(t, 10, 20)
 
-	if _, err := agecrypt.EncryptBytes([]byte("x"), nil); !errors.Is(err, agecrypt.ErrEmptyPassphrase) {
+	if _, err := encryptBytes([]byte("x"), nil); !errors.Is(err, agecrypt.ErrEmptyPassphrase) {
 		t.Errorf("senha vazia ao criptografar: got %v", err)
 	}
-	if _, err := agecrypt.EncryptBytes([]byte("x"), pw(t, "curta")); !errors.Is(err, agecrypt.ErrPassphraseTooShort) {
+	if _, err := encryptBytes([]byte("x"), pw(t, "curta")); !errors.Is(err, agecrypt.ErrPassphraseTooShort) {
 		t.Errorf("senha curta ao criptografar: got %v", err)
 	}
 	// Mínimo conta caracteres, não bytes: 12 caracteres acentuados passam.
-	if _, err := agecrypt.EncryptBytes([]byte("x"), pw(t, "ação-çãõéèêà")); err != nil {
+	if _, err := encryptBytes([]byte("x"), pw(t, "ação-çãõéèêà")); err != nil {
 		t.Errorf("senha de 12 caracteres (multibyte) recusada: %v", err)
 	}
-	if _, err := agecrypt.DecryptBytes([]byte("x"), nil); !errors.Is(err, agecrypt.ErrEmptyPassphrase) {
+	if _, err := decryptBytes([]byte("x"), nil); !errors.Is(err, agecrypt.ErrEmptyPassphrase) {
 		t.Errorf("senha vazia ao descriptografar: got %v", err)
+	}
+}
+
+// TestShortPassphraseOnDecryptIsGeneric confere que, ao descriptografar, senha
+// curta não vira erro de tamanho. Recebe ErrDecrypt, o mesmo erro de uma senha
+// errada. Assim quem tenta adivinhar não ganha pistas sobre a regra.
+func TestShortPassphraseOnDecryptIsGeneric(t *testing.T) {
+	fastParams(t, 10, 20)
+	enc, err := encryptBytes([]byte("x"), pw(t, testPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decryptBytes(enc, pw(t, "curta")); !errors.Is(err, agecrypt.ErrDecrypt) {
+		t.Fatalf("senha curta ao descriptografar: got %v, want agecrypt.ErrDecrypt", err)
+	}
+}
+
+// TestLongPassphraseOnDecryptIsGeneric confere que, ao descriptografar, senha
+// acima do limite de criação (4096 bytes) também cai em ErrDecrypt. Na criação,
+// esse limite dá ErrPassphraseTooLong. Ao abrir um arquivo, a regra não vale.
+func TestLongPassphraseOnDecryptIsGeneric(t *testing.T) {
+	fastParams(t, 10, 20)
+	enc, err := encryptBytes([]byte("x"), pw(t, testPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", agecrypt.MaxPassphraseLength+1)
+	if _, err := decryptBytes(enc, pw(t, long)); !errors.Is(err, agecrypt.ErrDecrypt) {
+		t.Fatalf("senha longa ao descriptografar: got %v, want agecrypt.ErrDecrypt", err)
 	}
 }
 
@@ -124,11 +176,11 @@ func TestPassphraseRules(t *testing.T) {
 // arquivo está errado. Assim não se dão pistas a quem tenta adivinhar a senha.
 func TestWrongPassphraseIsGeneric(t *testing.T) {
 	fastParams(t, 10, 20)
-	enc, err := agecrypt.EncryptBytes([]byte("x"), pw(t, testPass))
+	enc, err := encryptBytes([]byte("x"), pw(t, testPass))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec, err := agecrypt.DecryptBytes(enc, pw(t, "senha-errada-123"))
+	dec, err := decryptBytes(enc, pw(t, "senha-errada-123"))
 	if !errors.Is(err, agecrypt.ErrDecrypt) {
 		t.Fatalf("senha errada: got %v, want agecrypt.ErrDecrypt", err)
 	}
@@ -151,7 +203,7 @@ func TestTamperedCiphertextRejected(t *testing.T) {
 	ct := append([]byte(nil), enc.Bytes()...)
 	ct[len(ct)-100] ^= 0x01 // um bit no payload
 
-	dec, err := agecrypt.DecryptBytes(ct, pw(t, testPass))
+	dec, err := decryptBytes(ct, pw(t, testPass))
 	if !errors.Is(err, agecrypt.ErrDecrypt) {
 		t.Fatalf("payload adulterado: got %v, want agecrypt.ErrDecrypt", err)
 	}
@@ -164,13 +216,13 @@ func TestTamperedCiphertextRejected(t *testing.T) {
 // dá ErrDecrypt. Um arquivo cortado não pode ser aceito como se estivesse completo.
 func TestTruncatedCiphertextRejected(t *testing.T) {
 	fastParams(t, 10, 20)
-	enc, err := agecrypt.EncryptBytes(bytes.Repeat([]byte("b"), 200000), pw(t, testPass))
+	enc, err := encryptBytes(bytes.Repeat([]byte("b"), 200000), pw(t, testPass))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Corta no meio da armadura: sem o último chunk autenticado.
 	cut := enc[:len(enc)/2]
-	if _, err := agecrypt.DecryptBytes(cut, pw(t, testPass)); !errors.Is(err, agecrypt.ErrDecrypt) {
+	if _, err := decryptBytes(cut, pw(t, testPass)); !errors.Is(err, agecrypt.ErrDecrypt) {
 		t.Fatalf("arquivo truncado: got %v, want agecrypt.ErrDecrypt", err)
 	}
 }
@@ -181,11 +233,11 @@ func TestTruncatedCiphertextRejected(t *testing.T) {
 func TestWorkFactorCapOnDecrypt(t *testing.T) {
 	// Criptografa com trabalho 12 e aceita no máximo 11: deve recusar antes de derivar a chave.
 	fastParams(t, 12, 11)
-	enc, err := agecrypt.EncryptBytes([]byte("x"), pw(t, testPass))
+	enc, err := encryptBytes([]byte("x"), pw(t, testPass))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agecrypt.DecryptBytes(enc, pw(t, testPass)); !errors.Is(err, agecrypt.ErrDecrypt) {
+	if _, err := decryptBytes(enc, pw(t, testPass)); !errors.Is(err, agecrypt.ErrDecrypt) {
 		t.Fatalf("trabalho acima do teto: got %v, want agecrypt.ErrDecrypt", err)
 	}
 }
@@ -195,7 +247,7 @@ func TestWorkFactorCapOnDecrypt(t *testing.T) {
 func TestErrorsDoNotLeakPassphrase(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := "senha-super-secreta-xyz"
-	_, err := agecrypt.DecryptBytes([]byte("lixo qualquer"), pw(t, pass))
+	_, err := decryptBytes([]byte("lixo qualquer"), pw(t, pass))
 	if err == nil {
 		t.Fatal("esperava erro com lixo")
 	}
@@ -210,18 +262,18 @@ func TestErrorsDoNotLeakPassphrase(t *testing.T) {
 func TestPassphraseBorrowedNotChanged(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := pw(t, testPass)
-	enc, err := agecrypt.EncryptBytes([]byte("x"), pass)
+	enc, err := encryptBytes([]byte("x"), pass)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(pass.Bytes()) != testPass {
-		t.Fatal("agecrypt.EncryptBytes alterou a senha emprestada")
+		t.Fatal("encryptBytes alterou a senha emprestada")
 	}
-	if _, err := agecrypt.DecryptBytes(enc, pass); err != nil {
+	if _, err := decryptBytes(enc, pass); err != nil {
 		t.Fatal(err)
 	}
 	if string(pass.Bytes()) != testPass {
-		t.Fatal("agecrypt.DecryptBytes alterou a senha emprestada")
+		t.Fatal("decryptBytes alterou a senha emprestada")
 	}
 }
 
@@ -230,7 +282,7 @@ func TestPassphraseBorrowedNotChanged(t *testing.T) {
 func TestPassphraseBorrowedNotChangedOnError(t *testing.T) {
 	fastParams(t, 10, 20)
 	short := pw(t, "curta")
-	if _, err := agecrypt.EncryptBytes([]byte("x"), short); !errors.Is(err, agecrypt.ErrPassphraseTooShort) {
+	if _, err := encryptBytes([]byte("x"), short); !errors.Is(err, agecrypt.ErrPassphraseTooShort) {
 		t.Fatalf("got %v", err)
 	}
 	if string(short.Bytes()) != "curta" {
@@ -238,7 +290,7 @@ func TestPassphraseBorrowedNotChangedOnError(t *testing.T) {
 	}
 
 	wrong := pw(t, "senha-errada-123")
-	if _, err := agecrypt.DecryptBytes([]byte("lixo"), wrong); !errors.Is(err, agecrypt.ErrDecrypt) {
+	if _, err := decryptBytes([]byte("lixo"), wrong); !errors.Is(err, agecrypt.ErrDecrypt) {
 		t.Fatalf("got %v", err)
 	}
 	if string(wrong.Bytes()) != "senha-errada-123" {
@@ -246,19 +298,18 @@ func TestPassphraseBorrowedNotChangedOnError(t *testing.T) {
 	}
 }
 
-// TestFrozenBufferFromSecmemWorks é uma regressão.
-// Um buffer do secmem é somente leitura (PROT_READ) depois de FromBytes.
-// Antes, o pacote tentava zerá-lo, e o processo morria com SIGSEGV.
-// Este teste garante que criptografar e descriptografar funcionam com esse buffer,
-// sem tentar escrever nele.
-func TestFrozenBufferFromSecmemWorks(t *testing.T) {
+// TestFrozenBufferFromMemguardWorks é uma regressão.
+// O buffer do memguard sai congelado (somente leitura). Antes, o pacote tentava
+// zerá-lo, e o processo morria com SIGSEGV. Este teste garante que criptografar
+// e descriptografar funcionam com esse buffer, sem tentar escrever nele.
+func TestFrozenBufferFromMemguardWorks(t *testing.T) {
 	fastParams(t, 10, 20)
 	pass := pw(t, testPass)
-	enc, err := agecrypt.EncryptBytes([]byte("regressao"), pass)
+	enc, err := encryptBytes([]byte("regressao"), pass)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec, err := agecrypt.DecryptBytes(enc, pass)
+	dec, err := decryptBytes(enc, pass)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,12 +322,12 @@ func TestFrozenBufferFromSecmemWorks(t *testing.T) {
 // linhas em branco e espaços antes dela. O age aceita esse formato.
 func TestArmoredWithLeadingWhitespace(t *testing.T) {
 	fastParams(t, 10, 20)
-	enc, err := agecrypt.EncryptBytes([]byte("colado com espaços"), pw(t, testPass))
+	enc, err := encryptBytes([]byte("colado com espaços"), pw(t, testPass))
 	if err != nil {
 		t.Fatal(err)
 	}
 	padded := append([]byte("\n   \t\n\r\n"), enc...) // linhas só de espaço, como o age aceita
-	dec, err := agecrypt.DecryptBytes(padded, pw(t, testPass))
+	dec, err := decryptBytes(padded, pw(t, testPass))
 	if err != nil {
 		t.Fatalf("armadura com espaços iniciais: %v", err)
 	}
@@ -285,17 +336,17 @@ func TestArmoredWithLeadingWhitespace(t *testing.T) {
 	}
 }
 
-// TestBlankAndLongPassphraseRejected confere duas recusas de senha.
+// TestBlankAndLongPassphraseRejected confere duas recusas de senha na criação.
 // Senha só de espaços dá ErrBlankPassphrase. Senha acima do limite dá
 // ErrPassphraseTooLong. A senha longa tem MaxPassphraseLength + 1 bytes.
 func TestBlankAndLongPassphraseRejected(t *testing.T) {
 	fastParams(t, 10, 20)
 	blank := pw(t, "            ") // 12 espaços
-	if _, err := agecrypt.EncryptBytes([]byte("x"), blank); !errors.Is(err, agecrypt.ErrBlankPassphrase) {
+	if _, err := encryptBytes([]byte("x"), blank); !errors.Is(err, agecrypt.ErrBlankPassphrase) {
 		t.Fatalf("senha só de espaços: got %v", err)
 	}
 	long := bytes.Repeat([]byte("a"), agecrypt.MaxPassphraseLength+1)
-	if _, err := agecrypt.EncryptBytes([]byte("x"), pw(t, string(long))); !errors.Is(err, agecrypt.ErrPassphraseTooLong) {
+	if _, err := encryptBytes([]byte("x"), pw(t, string(long))); !errors.Is(err, agecrypt.ErrPassphraseTooLong) {
 		t.Fatalf("senha longa: got %v", err)
 	}
 }
@@ -317,7 +368,7 @@ func (r failReader) Read([]byte) (int, error) { return 0, r.err }
 // O teste cobre os dois casos: falha ao gravar e falha ao ler.
 func TestIOErrorsNotMaskedAsWrongPassphrase(t *testing.T) {
 	fastParams(t, 10, 20)
-	enc, err := agecrypt.EncryptBytes([]byte("conteudo"), pw(t, testPass))
+	enc, err := encryptBytes([]byte("conteudo"), pw(t, testPass))
 	if err != nil {
 		t.Fatal(err)
 	}

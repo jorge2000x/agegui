@@ -7,13 +7,12 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/awnumar/memguard"
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 	"github.com/mappu/miqt/qt6/qml"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
-	"github.com/jorge2000x/agegui/gui/internal/fileurl"
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
@@ -37,6 +36,9 @@ const (
 	keyMessage   = "message"
 )
 
+// errNotLocal é devolvido para URLs que não apontam para arquivo local.
+var errNotLocal = errors.New("apenas arquivos locais são suportados")
+
 // bridge liga a tela QML ao código Go.
 //
 // Por que QQmlPropertyMap? O miqt não expõe métodos Go que o QML possa chamar
@@ -50,10 +52,10 @@ const (
 // Campos:
 //   - props: o mapa que o QML enxerga como "bridge".
 //   - pending: a senha recebida, esperando a escrita de "op". Fica em memória
-//     protegida (secmem) e é usada uma única vez.
+//     protegida (memguard) e é usada uma única vez.
 type bridge struct {
 	props   *qml.QQmlPropertyMap
-	pending *secmem.Buffer // senha recebida do QML, aguardando "op"
+	pending *memguard.LockedBuffer // senha recebida do QML, aguardando "op"
 }
 
 // newBridge cria a ponte e publica o estado inicial.
@@ -115,18 +117,24 @@ func (b *bridge) onValueChanged(key string, value *qt.QVariant) {
 // A chave é limpa primeiro, antes de qualquer outra coisa. Assim a cópia do
 // mapa some mesmo se a proteção falhar.
 //
+// memguard.NewBufferFromBytes zera o []byte de origem depois de copiar. Se a
+// proteção falha, ele não zera, então zeramos aqui (WipeBytes).
+//
 // Se a proteção falhar, a senha nova é descartada e o estado vira erro. Uma
 // senha pendente antiga, se houver, continua guardada. Se der certo, a senha
 // pendente antiga é destruída antes de guardar a nova.
 //
-// Limite: a string s e o []byte(s) temporários não são zerados. O coletor de
-// lixo do Go pode deixá-los na memória por algum tempo. Essa é uma cópia que o
-// Go não controla. A única cópia que o Go controla é a do secmem.
+// Limite: a string s não é zerada. O coletor de lixo do Go pode deixá-la na
+// memória por algum tempo. Essa é uma cópia que o Go não controla. A única
+// cópia que o Go controla é a do memguard.
 func (b *bridge) receivePassphrase(s string) {
 	// Limpa a cópia do QML/mapa antes de qualquer outra coisa.
 	b.props.Insert(keyPass, qt.NewQVariant14(""))
-	buf, err := secmem.FromBytes([]byte(s))
-	if err != nil {
+
+	raw := []byte(s)
+	buf := memguard.NewBufferFromBytes(raw)
+	if buf.Size() == 0 {
+		memguard.WipeBytes(raw)
 		b.setStatus(false, "error", "Não foi possível proteger a senha na memória.")
 		return
 	}
@@ -170,13 +178,13 @@ func (b *bridge) startOperation(op string) {
 		return
 	}
 
-	src, err := fileurl.ToPath(b.props.Value(keySrc).ToString())
+	src, err := toLocalPath(b.props.Value(keySrc).ToString())
 	if err != nil || src == "" {
 		pass.Destroy()
 		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de origem."))
 		return
 	}
-	dst, err := fileurl.ToPath(b.props.Value(keyDst).ToString())
+	dst, err := toLocalPath(b.props.Value(keyDst).ToString())
 	if err != nil || dst == "" {
 		pass.Destroy()
 		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo de destino."))
@@ -211,6 +219,34 @@ func (b *bridge) startOperation(op string) {
 			b.setStatus(false, "ok", fmt.Sprintf("%s: %s", verb, filepath.Base(dst)))
 		})
 	}()
+}
+
+// toLocalPath converte a URL que o FileDialog devolve (file://...) em caminho local.
+//
+// Vazio devolve "" sem erro. Para o resto, usamos QUrl do Qt, que é o parser que
+// o FileDialog espera. Alternativa rejeitada: url.Parse do Go. Ela não conhece
+// as regras de caminho do Qt.
+//
+// Regra de host (item 1.4): QUrl.isLocalFile aceita file://servidor/caminho,
+// porque considera o host como local. Por isso conferimos Host() à mão. Só
+// vazio ou "localhost" passa. Um caminho remoto lido como local daria
+// comportamento inesperado.
+func toLocalPath(s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	u := qt.QUrl_FromUserInput(s)
+	if !u.IsLocalFile() {
+		return "", errNotLocal
+	}
+	if h := u.Host(); h != "" && h != "localhost" {
+		return "", errNotLocal
+	}
+	p := u.ToLocalFile()
+	if p == "" {
+		return "", errNotLocal
+	}
+	return filepath.Clean(p), nil
 }
 
 // pathMessage escolhe a mensagem para um caminho inválido ou ausente.

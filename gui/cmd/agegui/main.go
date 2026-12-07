@@ -2,14 +2,16 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
-	"path/filepath"
+	"syscall"
 
+	"github.com/awnumar/memguard"
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/qml"
 
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
+	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
 // appVersion é a versão do app. Vai para o Qt e para a tela (rodapé).
@@ -19,25 +21,28 @@ const appVersion = "0.1.0-dev"
 //
 //  1. Endurece o processo antes de qualquer senha existir. Se falhar,
 //     o app sai com código 1. Não roda sem essa proteção.
-//  2. Cria a aplicação Qt e o motor QML.
-//  3. Cria a ponte (bridge) e expõe os dados para o QML.
-//  4. Carrega Main.qml. Se nenhum objeto raiz nascer, sai com erro.
+//  2. Instala o tratador de SIGINT e SIGTERM. Ele apaga os temporários
+//     abertos e encerra. memguard limpa as senhas ao sair.
+//  3. Cria a aplicação Qt e o motor QML.
+//  4. Cria a ponte (bridge) e expõe os dados para o QML.
+//  5. Carrega Main.qml embutido. Se nenhum objeto raiz nascer, sai com erro.
 //     Sem essa checagem, o loop do Qt rodaria sem nenhuma janela.
-//  5. Entra no loop de eventos do Qt, que fica aberto até fechar a janela.
+//  6. Entra no loop de eventos do Qt, que fica aberto até fechar a janela.
 //
 // Por que não usar SetContextProperty direto para os textos? O miqt só aceita
 // QObject nele. Por isso os textos vão por SetContextProperty2, dentro de QVariant.
 //
 // Limite: os.Exit não executa defer. Então o br.Close() só roda quando main
-// termina normalmente. No caminho de erro do passo 4, ainda não há senha
+// termina normalmente. No caminho de erro do passo 5, ainda não há senha
 // pendente, porque o QML não chegou a carregar.
 func main() {
-	// Antes de qualquer senha ser digitada: sem core dumps e sem leitura da
-	// memória do processo por outros processos (ver secmem.Harden).
-	if err := secmem.Harden(); err != nil {
+	if err := hardenProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "agegui: falha ao endurecer o processo:", err)
 		os.Exit(1)
 	}
+
+	// Ctrl+C e SIGTERM: remove os temporários e encerra. Ver RemoveActiveTemps.
+	memguard.CatchSignal(func(os.Signal) { service.RemoveActiveTemps() }, os.Interrupt, syscall.SIGTERM)
 
 	qt.NewQApplication(os.Args)
 	qt.QCoreApplication_SetApplicationName("agegui")
@@ -51,7 +56,7 @@ func main() {
 	engine.RootContext().SetContextProperty2("appVersion", qt.NewQVariant14(appVersion))
 	engine.RootContext().SetContextProperty2("goVersion", qt.NewQVariant14(fmt.Sprintf("Go %s", goRuntimeVersion())))
 
-	engine.Load(qt.QUrl_FromLocalFile(qmlPath()))
+	engine.LoadData(mainQML)
 	if len(engine.RootObjects()) == 0 {
 		fmt.Fprintln(os.Stderr, "agegui: não foi possível carregar a interface (Main.qml).")
 		os.Exit(1)
@@ -60,26 +65,13 @@ func main() {
 	qt.QApplication_Exec()
 }
 
-// qmlPath devolve o caminho de Main.qml.
+// mainQML é o Main.qml embutido no binário.
 //
-// Ordem de busca:
-//  1. Ao lado do executável. É o caso da distribuição: o binário e o
-//     Main.qml ficam juntos.
-//  2. Caminho relativo cmd/agegui/Main.qml. Serve para `go run` a partir de gui/.
+// Por que embutir: antes, o binário procurava Main.qml ao lado do executável ou
+// no diretório atual. Um Main.qml plantado no lugar errado seria carregado no
+// lugar do original. Embutido, o QML vem do próprio binário e não há busca em disco.
+// Alternativas: caminho fixo de instalação (exige instalador) ou recurso Qt
+// (qrc), que mudaria o build. Não foram feitas.
 //
-// Limite: o caminho relativo só funciona se o diretório atual for gui/. Em
-// outro diretório, a janela não carrega, e a checagem de RootObjects em main
-// encerra o app com erro.
-//
-// Alternativa não usada: go:embed. Ele embutiria o QML no próprio binário e
-// dispensaria o arquivo ao lado. Fica como possível melhoria. Não foi feito
-// ainda.
-func qmlPath() string {
-	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), "Main.qml")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return filepath.Join("cmd", "agegui", "Main.qml") // go run ./cmd/agegui a partir de gui/
-}
+//go:embed Main.qml
+var mainQML []byte

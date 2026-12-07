@@ -6,6 +6,10 @@
 // rejeitada: gravar direto no destino, porque um erro no meio deixaria saída
 // parcial.
 //
+// O temporário é criado com renameio (github.com/google/renameio/v2), que
+// troca o arquivo de forma atômica no fim. Se o app recebe SIGINT ou SIGTERM
+// antes disso, RemoveActiveTemps apaga o temporário.
+//
 // Limite: a checagem de existência do destino não é atômica. Veja transform.
 package service
 
@@ -15,9 +19,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
+
+	"github.com/google/renameio/v2"
+
+	"github.com/awnumar/memguard"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
 )
 
 // Erros de validação. ErrSameFile impede que a origem seja apagada: se origem e
@@ -41,10 +49,17 @@ type Options struct {
 	Armored bool
 }
 
+// Temporários ativos: arquivos criados por transform que ainda não viraram o
+// destino. RemoveActiveTemps lê esta lista quando o app recebe um sinal.
+var (
+	activeMu    sync.Mutex
+	activeTemps = map[string]struct{}{}
+)
+
 // EncryptFile criptografa src com a senha e grava em dst. pass é emprestado:
 // quem criou o buffer da senha o destrói. Aqui nada é zerado.
 // A gravação segue as garantias de transform.
-func EncryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
+func EncryptFile(src, dst string, pass *memguard.LockedBuffer, opts Options) error {
 	return transform(src, dst, opts, func(out io.Writer, in io.Reader) error {
 		return agecrypt.EncryptStream(out, in, pass, opts.Armored)
 	})
@@ -54,10 +69,37 @@ func EncryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
 // quem criou o buffer da senha o destrói. Aqui nada é zerado.
 // O age só libera o texto claro depois de autenticar os blocos. Por isso o
 // arquivo final só aparece se a operação inteira der certo.
-func DecryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
+func DecryptFile(src, dst string, pass *memguard.LockedBuffer, opts Options) error {
 	return transform(src, dst, opts, func(out io.Writer, in io.Reader) error {
 		return agecrypt.DecryptStream(out, in, pass)
 	})
+}
+
+// RemoveActiveTemps apaga os temporários que ainda estão abertos. main a chama
+// dentro do tratador de SIGINT e SIGTERM.
+//
+// Por que só os.Remove: PendingFile.Cleanup não é thread-safe, e o tratador roda
+// em outra goroutine. Remover o arquivo direto basta, porque o processo encerra
+// logo depois. Alternativa rejeitada: chamar Cleanup aqui, o que criaria corrida
+// com a goroutine que grava.
+func RemoveActiveTemps() {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	for name := range activeTemps {
+		_ = os.Remove(name)
+	}
+}
+
+func trackTemp(name string) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	activeTemps[name] = struct{}{}
+}
+
+func untrackTemp(name string) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	delete(activeTemps, name)
 }
 
 // transform aplica fn de src para dst com as garantias do pacote. Passos:
@@ -65,18 +107,27 @@ func DecryptFile(src, dst string, pass *secmem.Buffer, opts Options) error {
 //  1. Checa a origem: deve ser arquivo comum (ErrNotRegular, se não for).
 //  2. Checa o destino: não pode ser o mesmo arquivo da origem (ErrSameFile)
 //     e, sem Overwrite, não pode existir (ErrExists).
-//  3. Grava num temporário (permissão 0600) no MESMO diretório do destino.
-//  4. Sync, para garantir que os dados foram para o disco.
-//  5. Rename do temporário para o destino.
+//  3. Cria o temporário com renameio no MESMO diretório do destino, com
+//     permissão 0600.
+//  4. Grava com fn.
+//  5. CloseAtomicallyReplace: sincroniza no disco, fecha e troca o temporário
+//     pelo destino.
+//
+// Por que renameio e não os.CreateTemp + os.Rename: renameio já faz a troca
+// atômica e cuida do fechamento e da limpeza. Assim não repetimos essa lógica
+// à mão. Alternativa: escrever a limpeza direto aqui. Não foi feito, para ter
+// menos código de arquivo para manter.
 //
 // Por que o mesmo diretório: rename só é atômico dentro do mesmo sistema de
 // arquivos. Assim o destino aparece completo ou não aparece.
 //
 // Limite conhecido (item 2.2 da revisão, ainda pendente): a checagem de
 // existência acontece antes da gravação e não é atômica. Se alguém criar o
-// destino durante a operação, o Rename o substitui sem aviso.
+// destino durante a operação, a troca final o substitui sem aviso. Uma versão
+// que não sobrescreve de jeito nenhum precisaria de link(2) ou de os.Root.
 //
-// Se algo falha antes do Rename, o temporário é fechado e removido.
+// Se algo falha antes da troca, o temporário é fechado e removido. O nome do
+// temporário fica registrado enquanto a operação roda, para RemoveActiveTemps.
 func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reader) error) error {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
@@ -103,29 +154,26 @@ func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reade
 	}
 	defer in.Close()
 
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".agegui-*.tmp")
+	tmp, err := renameio.TempFile(filepath.Dir(dst), dst)
 	if err != nil {
 		return fmt.Errorf("criando o arquivo temporário: %w", err)
 	}
-	tmpName := tmp.Name()
+	name := tmp.Name()
+	trackTemp(name)
+	defer untrackTemp(name)
+
+	// Só roda se a troca final não aconteceu. Depois da troca, Cleanup não faz nada.
 	committed := false
 	defer func() {
 		if !committed {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
+			_ = tmp.Cleanup()
 		}
 	}()
 
 	if err := fn(tmp, in); err != nil {
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("gravando no disco: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("fechando o temporário: %w", err)
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
+	if err := tmp.CloseAtomicallyReplace(); err != nil {
 		return fmt.Errorf("finalizando o destino: %w", err)
 	}
 	committed = true

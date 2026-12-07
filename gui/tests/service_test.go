@@ -3,13 +3,14 @@ package tests
 import (
 	"bytes"
 	"errors"
-	"github.com/jorge2000x/agegui/gui/internal/service"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
-	"github.com/jorge2000x/agegui/gui/internal/secmem"
+	"github.com/awnumar/memguard"
+
+	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
 // pass é a senha usada pelos testes do service e pela fixture.
@@ -40,9 +41,9 @@ func fixture(t *testing.T) (enc string, plain []byte) {
 			return
 		}
 		fixEnc = filepath.Join(fixDir, "plain.txt.age")
-		p, err := secmem.FromBytes([]byte(pass))
-		if err != nil {
-			fixErr = err
+		p := memguard.NewBufferFromBytes([]byte(pass))
+		if p.Size() == 0 {
+			fixErr = errors.New("memguard.NewBufferFromBytes falhou")
 			return
 		}
 		fixErr = service.EncryptFile(src, fixEnc, p, service.Options{})
@@ -54,13 +55,13 @@ func fixture(t *testing.T) (enc string, plain []byte) {
 	return fixEnc, fixPlain
 }
 
-// pwBuf tem o mesmo papel de pw (agecrypt_test.go): cria um buffer seguro com a senha.
+// pwBuf tem o mesmo papel de pw (agecrypt_test.go): cria um buffer memguard com a senha.
 // O buffer é destruído quando o teste termina.
-func pwBuf(t *testing.T, s string) *secmem.Buffer {
+func pwBuf(t *testing.T, s string) *memguard.LockedBuffer {
 	t.Helper()
-	b, err := secmem.FromBytes([]byte(s))
-	if err != nil {
-		t.Fatalf("secmem.FromBytes: %v", err)
+	b := memguard.NewBufferFromBytes([]byte(s))
+	if b.Size() == 0 {
+		t.Fatal("memguard.NewBufferFromBytes falhou")
 	}
 	t.Cleanup(b.Destroy)
 	return b
@@ -95,6 +96,21 @@ func TestRoundTripFile(t *testing.T) {
 	info, _ := os.Stat(dst)
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("permissão do destino = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+// TestNoTempLeftAfterSuccess confere que, após um sucesso, a pasta de destino
+// tem só o arquivo final. O temporário do renameio não pode sobrar.
+func TestNoTempLeftAfterSuccess(t *testing.T) {
+	enc, _ := fixture(t)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "saida.txt")
+	if err := service.DecryptFile(enc, dst, pwBuf(t, pass), service.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "saida.txt" {
+		t.Fatalf("pasta de destino após sucesso: %v, want só saida.txt", entries)
 	}
 }
 
