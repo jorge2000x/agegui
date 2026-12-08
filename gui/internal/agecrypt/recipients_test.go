@@ -128,7 +128,7 @@ func TestInspectHeaderOfPassphraseFile(t *testing.T) {
 	pass := pw(t, testPass)
 	var ct bytes.Buffer
 	fastParams(t, 10, 22)
-	if err := EncryptStream(&ct, strings.NewReader("x"), pass, false); err != nil {
+	if err := encTest(&ct, strings.NewReader("x"), pass, false); err != nil {
 		t.Fatal(err)
 	}
 	h, err := InspectHeader(&ct)

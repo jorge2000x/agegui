@@ -44,7 +44,7 @@ func (w *critFlakyWriter) Write(p []byte) (int, error) {
 func critEncryptBinary(t *testing.T, msg []byte, pass string) []byte {
 	t.Helper()
 	var out bytes.Buffer
-	if err := EncryptStream(&out, bytes.NewReader(msg), pw(t, pass), false); err != nil {
+	if err := encTest(&out, bytes.NewReader(msg), pw(t, pass), false); err != nil {
 		t.Fatalf("EncryptStream: %v", err)
 	}
 	return out.Bytes()
@@ -110,7 +110,7 @@ func TestCritMidStreamReadErrorIsNotWrongPassphrase(t *testing.T) {
 
 	readErr := errors.New("falha de leitura no meio (teste)")
 	src := io.MultiReader(bytes.NewReader(enc[:len(enc)/2]), failReader{readErr})
-	err := DecryptStream(io.Discard, src, pw(t, testPass))
+	err := decTest(io.Discard, src, pw(t, testPass))
 	if !errors.Is(err, readErr) || errors.Is(err, ErrDecrypt) {
 		t.Fatalf("erro de leitura no meio mascarado: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestCritMidStreamWriteErrorIsNotWrongPassphrase(t *testing.T) {
 
 	writeErr := errors.New("disco cheio no meio (teste)")
 	dst := &critFlakyWriter{ok: 1, err: writeErr}
-	err := DecryptStream(dst, bytes.NewReader(enc), pw(t, testPass))
+	err := decTest(dst, bytes.NewReader(enc), pw(t, testPass))
 	if !errors.Is(err, writeErr) || errors.Is(err, ErrDecrypt) {
 		t.Fatalf("erro de gravação no meio mascarado: %v", err)
 	}
@@ -139,13 +139,13 @@ func TestCritEncryptIOErrorsKeepTheirCause(t *testing.T) {
 
 	readErr := errors.New("origem falhou no meio (teste)")
 	src := io.MultiReader(bytes.NewReader(bytes.Repeat([]byte("f"), 100000)), failReader{readErr})
-	err := EncryptStream(io.Discard, src, pw(t, testPass), false)
+	err := encTest(io.Discard, src, pw(t, testPass), false)
 	if !errors.Is(err, readErr) {
 		t.Fatalf("erro de leitura na criptografia: got %v, want %v", err, readErr)
 	}
 
 	writeErr := errors.New("destino falhou no meio (teste)")
-	err = EncryptStream(&critFlakyWriter{ok: 3, err: writeErr},
+	err = encTest(&critFlakyWriter{ok: 3, err: writeErr},
 		bytes.NewReader(bytes.Repeat([]byte("g"), 200000)), pw(t, testPass), false)
 	if !errors.Is(err, writeErr) {
 		t.Fatalf("erro de gravação na criptografia: got %v, want %v", err, writeErr)

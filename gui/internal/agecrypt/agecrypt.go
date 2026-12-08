@@ -57,7 +57,7 @@ const (
 	maxArmorLeadingWhitespace = 1024
 )
 
-var (
+const (
 	// encryptWorkFactor é log2(N) do scrypt ao criptografar.
 	// Memória usada: aproximadamente 1 KiB × 2^N (1 GiB com N=20, 256 MiB com N=18).
 	// 18 é o padrão do CLI do age.
@@ -71,7 +71,9 @@ var (
 	// teto é cerca de 4 GiB de RAM. Trade-off: teto alto aceita mais arquivos;
 	// teto baixo protege mais, mas recusa arquivos criados com custo maior.
 	maxDecryptWorkFactor = 22
+)
 
+var (
 	// scryptSem garante uma derivação scrypt por vez no processo.
 	// scrypt usa muita RAM; duas ao mesmo tempo dobrariam o pico. O custo é que
 	// operações com senha ficam em fila.
@@ -179,12 +181,20 @@ type readerOnly struct{ io.Reader }
 //
 // scryptSem limita a uma derivação por vez. O custo vem de encryptWorkFactor.
 func EncryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, armored bool) error {
+	return encryptStreamCost(dst, src, pass, armored, encryptWorkFactor)
+}
+
+// encryptStreamCost é EncryptStream com o custo do scrypt passado por parâmetro.
+// Só os testes chamam esta forma, com custo baixo para ficarem rápidos. A produção
+// usa EncryptStream, que passa a constante encryptWorkFactor: não há como um
+// caminho de código mudar o custo em tempo de execução.
+func encryptStreamCost(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, armored bool, enc int) error {
 	return withScrypt(pass, true, func(password string) error {
 		recipient, err := age.NewScryptRecipient(password)
 		if err != nil {
 			return fmt.Errorf("configurando destinatário: %w", err)
 		}
-		recipient.SetWorkFactor(encryptWorkFactor)
+		recipient.SetWorkFactor(enc)
 		return encryptWith(dst, src, []age.Recipient{recipient}, armored)
 	})
 }
@@ -266,12 +276,18 @@ func encryptWith(dst io.Writer, src io.Reader, rs []age.Recipient, armored bool)
 // O teto de custo é maxDecryptWorkFactor. Erros de E/S e erros de senha ou
 // arquivo são separados por decryptFailure.
 func DecryptStream(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) error {
+	return decryptStreamCost(dst, src, pass, maxDecryptWorkFactor)
+}
+
+// decryptStreamCost é DecryptStream com o teto de custo passado por parâmetro.
+// Mesma regra de EncryptStream: a produção usa a constante maxDecryptWorkFactor.
+func decryptStreamCost(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, maxDec int) error {
 	return withScrypt(pass, false, func(password string) error {
 		identity, err := age.NewScryptIdentity(password)
 		if err != nil {
 			return fmt.Errorf("configurando identidade: %w", err)
 		}
-		identity.SetMaxWorkFactor(maxDecryptWorkFactor)
+		identity.SetMaxWorkFactor(maxDec)
 
 		// Com senha, "nenhuma identidade casou" significa senha errada. Por isso a
 		// troca é ErrDecrypt, a mesma mensagem genérica de qualquer outra falha.

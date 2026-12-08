@@ -35,7 +35,7 @@ func pw(t *testing.T, s string) *memguard.LockedBuffer {
 // texto claro.
 func encryptBytes(plain []byte, pass *memguard.LockedBuffer) ([]byte, error) {
 	var out bytes.Buffer
-	if err := EncryptStream(&out, bytes.NewReader(plain), pass, true); err != nil {
+	if err := encTest(&out, bytes.NewReader(plain), pass, true); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -43,7 +43,7 @@ func encryptBytes(plain []byte, pass *memguard.LockedBuffer) ([]byte, error) {
 
 func decryptBytes(ciphertext []byte, pass *memguard.LockedBuffer) ([]byte, error) {
 	var out bytes.Buffer
-	if err := DecryptStream(&out, bytes.NewReader(ciphertext), pass); err != nil {
+	if err := decTest(&out, bytes.NewReader(ciphertext), pass); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -54,9 +54,9 @@ func decryptBytes(ciphertext []byte, pass *memguard.LockedBuffer) ([]byte, error
 // de RAM e segundos de CPU. Os valores anteriores voltam no fim do teste.
 func fastParams(t *testing.T, enc, maxDec int) {
 	t.Helper()
-	oldEnc, oldMax := encryptWorkFactor, maxDecryptWorkFactor
-	encryptWorkFactor, maxDecryptWorkFactor = enc, maxDec
-	t.Cleanup(func() { encryptWorkFactor, maxDecryptWorkFactor = oldEnc, oldMax })
+	oldEnc, oldMax := testCost.enc, testCost.maxDec
+	testCost.enc, testCost.maxDec = enc, maxDec
+	t.Cleanup(func() { testCost.enc, testCost.maxDec = oldEnc, oldMax })
 }
 
 // TestRoundTripArmored criptografa um texto em armadura (ASCII), descriptografa
@@ -91,7 +91,7 @@ func TestRoundTripBinaryStream(t *testing.T) {
 	msg := bytes.Repeat([]byte("dados binários\x00\xff"), 50000) // cerca de 850 KB: vários blocos de 64 KiB
 
 	var enc bytes.Buffer
-	if err := EncryptStream(&enc, bytes.NewReader(msg), pw(t, testPass), false); err != nil {
+	if err := encTest(&enc, bytes.NewReader(msg), pw(t, testPass), false); err != nil {
 		t.Fatalf("EncryptStream: %v", err)
 	}
 	if bytes.HasPrefix(enc.Bytes(), []byte(armor.Header)) {
@@ -99,7 +99,7 @@ func TestRoundTripBinaryStream(t *testing.T) {
 	}
 
 	var dec bytes.Buffer
-	if err := DecryptStream(&dec, bytes.NewReader(enc.Bytes()), pw(t, testPass)); err != nil {
+	if err := decTest(&dec, bytes.NewReader(enc.Bytes()), pw(t, testPass)); err != nil {
 		t.Fatalf("DecryptStream: %v", err)
 	}
 	if !bytes.Equal(dec.Bytes(), msg) {
@@ -195,7 +195,7 @@ func TestTamperedCiphertextRejected(t *testing.T) {
 	msg := bytes.Repeat([]byte("a"), 200000)
 
 	var enc bytes.Buffer
-	if err := EncryptStream(&enc, bytes.NewReader(msg), pw(t, testPass), false); err != nil {
+	if err := encTest(&enc, bytes.NewReader(msg), pw(t, testPass), false); err != nil {
 		t.Fatal(err)
 	}
 	ct := append([]byte(nil), enc.Bytes()...)
@@ -372,14 +372,27 @@ func TestIOErrorsNotMaskedAsWrongPassphrase(t *testing.T) {
 	}
 
 	diskFull := errors.New("disco cheio (teste)")
-	err = DecryptStream(failWriter{diskFull}, bytes.NewReader(enc), pw(t, testPass))
+	err = decTest(failWriter{diskFull}, bytes.NewReader(enc), pw(t, testPass))
 	if !errors.Is(err, diskFull) || errors.Is(err, ErrDecrypt) {
 		t.Fatalf("erro de gravação mascarado: %v", err)
 	}
 
 	readErr := errors.New("erro de leitura (teste)")
-	err = DecryptStream(io.Discard, failReader{readErr}, pw(t, testPass))
+	err = decTest(io.Discard, failReader{readErr}, pw(t, testPass))
 	if !errors.Is(err, readErr) || errors.Is(err, ErrDecrypt) {
 		t.Fatalf("erro de leitura mascarado: %v", err)
 	}
+}
+
+// testCost é o custo do scrypt usado pelos testes. Fica só em arquivo de teste:
+// o pacote de produção não tem variável que mude o custo.
+var testCost = struct{ enc, maxDec int }{encryptWorkFactor, maxDecryptWorkFactor}
+
+// encTest e decTest chamam as formas com custo, usando testCost.
+func encTest(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer, armored bool) error {
+	return encryptStreamCost(dst, src, pass, armored, testCost.enc)
+}
+
+func decTest(dst io.Writer, src io.Reader, pass *memguard.LockedBuffer) error {
+	return decryptStreamCost(dst, src, pass, testCost.maxDec)
 }

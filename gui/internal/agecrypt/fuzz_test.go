@@ -32,7 +32,7 @@ func secBuf(tb testing.TB, s string) *memguard.LockedBuffer {
 func secEncrypt(tb testing.TB, plain []byte, armored bool) []byte {
 	tb.Helper()
 	var out bytes.Buffer
-	if err := EncryptStream(&out, bytes.NewReader(plain), secBuf(tb, secPass), armored); err != nil {
+	if err := encTest(&out, bytes.NewReader(plain), secBuf(tb, secPass), armored); err != nil {
 		tb.Fatalf("criptografando: %v", err)
 	}
 	return out.Bytes()
@@ -80,9 +80,9 @@ func secIsDecryptErr(err error) bool {
 func FuzzDecryptStream(f *testing.F) {
 	// Custo baixo para as sementes (o CI só as executa) e teto baixo para o fuzz
 	// não alocar GiBs por entrada mutada. Os valores voltam ao fim.
-	oldEnc, oldMax := encryptWorkFactor, maxDecryptWorkFactor
-	encryptWorkFactor, maxDecryptWorkFactor = 10, 14
-	defer func() { encryptWorkFactor, maxDecryptWorkFactor = oldEnc, oldMax }()
+	oldEnc, oldMax := testCost.enc, testCost.maxDec
+	testCost.enc, testCost.maxDec = 10, 14
+	defer func() { testCost.enc, testCost.maxDec = oldEnc, oldMax }()
 
 	bin := secEncrypt(f, []byte("semente binaria"), false)
 	arm := secEncrypt(f, []byte("semente armadura"), true)
@@ -97,7 +97,7 @@ func FuzzDecryptStream(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var out bytes.Buffer
-		err := DecryptStream(&out, bytes.NewReader(data), secBuf(t, secPass))
+		err := decTest(&out, bytes.NewReader(data), secBuf(t, secPass))
 		if err != nil && !secIsDecryptErr(err) {
 			t.Fatalf("erro fora do genérico (vaza a causa): %v", err)
 		}
@@ -177,7 +177,7 @@ func TestSecScryptWorkFactorAboveCapRefusedFast(t *testing.T) {
 
 	var out bytes.Buffer
 	start := time.Now()
-	err := DecryptStream(&out, bytes.NewReader(patched), secBuf(t, secPass))
+	err := decTest(&out, bytes.NewReader(patched), secBuf(t, secPass))
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, ErrDecrypt) {
@@ -209,7 +209,7 @@ func TestSecAnyTamperGivesSameGenericError(t *testing.T) {
 		defer pb.Destroy()
 
 		var out bytes.Buffer
-		err := DecryptStream(&out, bytes.NewReader(data), pb)
+		err := decTest(&out, bytes.NewReader(data), pb)
 		if err == nil {
 			if !bytes.Equal(out.Bytes(), plain) {
 				t.Errorf("%s: arquivo alterado foi aceito com texto diferente", what)

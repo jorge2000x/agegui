@@ -59,7 +59,7 @@ func TestSecScryptWorkFactorAboveCeilingRefusedFast(t *testing.T) {
 	defer pass.Destroy()
 	var out bytes.Buffer
 	t0 := time.Now()
-	err := DecryptStream(&out, bytes.NewReader(tampered), pass)
+	err := decTest(&out, bytes.NewReader(tampered), pass)
 	elapsed := time.Since(t0)
 
 	if !errors.Is(err, ErrDecrypt) {
@@ -98,7 +98,7 @@ func TestSecDecryptFailuresAreIndistinguishable(t *testing.T) {
 	for name, c := range cases {
 		p := secLocked(c.pass)
 		var out bytes.Buffer
-		err := DecryptStream(&out, bytes.NewReader(c.data), p)
+		err := decTest(&out, bytes.NewReader(c.data), p)
 		p.Destroy()
 		if !errors.Is(err, ErrDecrypt) {
 			t.Fatalf("%s: esperado ErrDecrypt, veio %v", name, err)
