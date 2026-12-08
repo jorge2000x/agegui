@@ -57,7 +57,7 @@ const (
 	maxArmorLeadingWhitespace = 1024
 )
 
-var (
+const (
 	// encryptWorkFactor é log2(N) do scrypt ao criptografar.
 	// Memória usada: aproximadamente 1 KiB × 2^N (1 GiB com N=20, 256 MiB com N=18).
 	// 18 é o padrão do CLI do age.
@@ -71,7 +71,9 @@ var (
 	// teto é cerca de 4 GiB de RAM. Trade-off: teto alto aceita mais arquivos;
 	// teto baixo protege mais, mas recusa arquivos criados com custo maior.
 	maxDecryptWorkFactor = 22
+)
 
+var (
 	// scryptSem garante uma derivação scrypt por vez no processo.
 	// scrypt usa muita RAM; duas ao mesmo tempo dobrariam o pico. O custo é que
 	// operações com senha ficam em fila.
