@@ -785,11 +785,8 @@ Kirigami.ApplicationWindow {
                     Layout.fillHeight: true
 
                     // ----- Minhas chaves privadas (no keychain) -----
-                    ListView {
+                    Kirigami.CardsListView {
                         id: ownList
-                        clip: true
-                        // Linhas alternadas: o HIG pede isso quando cada item tem coisas à direita.
-                        Kirigami.Theme.useAlternateBackgroundColor: true
                         model: window.keysIndex.private
 
                         header: Kirigami.InlineViewHeader {
@@ -811,10 +808,15 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: ItemDelegate {
-                            width: ownList.width
-                            contentItem: RowLayout {
-                                spacing: Kirigami.Units.smallSpacing
+                        delegate: Kirigami.AbstractCard {
+                            // Item intermediário: um Layout direto em contentItem causa loop de binding.
+                            contentItem: Item {
+                                implicitHeight: ownRow.implicitHeight
+                                RowLayout {
+                                    id: ownRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    spacing: Kirigami.Units.smallSpacing
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
@@ -859,6 +861,7 @@ Kirigami.ApplicationWindow {
                                     }
                                 }
                             }
+                            }
                         }
 
                         Kirigami.PlaceholderMessage {
@@ -876,9 +879,8 @@ Kirigami.ApplicationWindow {
                     }
 
                     // ----- Contatos: chaves públicas de outras pessoas -----
-                    ListView {
+                    Kirigami.CardsListView {
                         id: contactList
-                        clip: true
                         // Linhas alternadas: o HIG pede isso quando cada item tem coisas à direita.
                         Kirigami.Theme.useAlternateBackgroundColor: true
                         model: window.keysIndex.contacts
@@ -896,10 +898,14 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: ItemDelegate {
-                            width: contactList.width
-                            contentItem: RowLayout {
-                                spacing: Kirigami.Units.smallSpacing
+                        delegate: Kirigami.AbstractCard {
+                            contentItem: Item {
+                                implicitHeight: contactRow.implicitHeight
+                                RowLayout {
+                                    id: contactRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    spacing: Kirigami.Units.smallSpacing
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
@@ -933,6 +939,7 @@ Kirigami.ApplicationWindow {
                                         bridge.run = "remove-contact";
                                     }
                                 }
+                            }
                             }
                         }
 
