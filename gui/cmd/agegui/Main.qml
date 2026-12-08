@@ -785,8 +785,10 @@ Kirigami.ApplicationWindow {
                     Layout.fillHeight: true
 
                     // ----- Minhas chaves privadas (no keychain) -----
+                    Item {
                     Kirigami.CardsListView {
                         id: ownList
+                        anchors.fill: parent
                         model: window.keysIndex.private
 
                         header: Kirigami.InlineViewHeader {
@@ -864,6 +866,7 @@ Kirigami.ApplicationWindow {
                             }
                         }
 
+                    }
                         Kirigami.PlaceholderMessage {
                             anchors.centerIn: parent
                             width: parent.width - Kirigami.Units.largeSpacing * 2
@@ -879,8 +882,10 @@ Kirigami.ApplicationWindow {
                     }
 
                     // ----- Contatos: chaves públicas de outras pessoas -----
+                    Item {
                     Kirigami.CardsListView {
                         id: contactList
+                        anchors.fill: parent
                         // Linhas alternadas: o HIG pede isso quando cada item tem coisas à direita.
                         Kirigami.Theme.useAlternateBackgroundColor: true
                         model: window.keysIndex.contacts
@@ -943,6 +948,7 @@ Kirigami.ApplicationWindow {
                             }
                         }
 
+                    }
                         Kirigami.PlaceholderMessage {
                             anchors.centerIn: parent
                             width: parent.width - Kirigami.Units.largeSpacing * 2
@@ -956,6 +962,7 @@ Kirigami.ApplicationWindow {
                             }
                         }
                     }
+
                 }
             }
 
