@@ -837,7 +837,7 @@ Kirigami.ApplicationWindow {
                                         elide: Text.ElideMiddle
                                         font.family: "monospace"
                                         opacity: 0.7
-                                        text: modelData.pub
+                                        text: modelData.fingerprint
                                     }
                                 }
                                 ToolButton {
@@ -848,6 +848,14 @@ Kirigami.ApplicationWindow {
 
                                     Menu {
                                         id: ownMenu
+                                        MenuItem {
+                                            text: "Ver chave pública…"
+                                            icon.name: "view-visible"
+                                            onTriggered: {
+                                                showKeyDialog.shownKey = modelData.pub;
+                                                showKeyDialog.open();
+                                            }
+                                        }
                                         MenuItem {
                                             text: "Copiar chave pública"
                                             icon.name: "edit-copy"
@@ -952,7 +960,7 @@ Kirigami.ApplicationWindow {
                                         elide: Text.ElideMiddle
                                         font.family: "monospace"
                                         opacity: 0.7
-                                        text: modelData.pub
+                                        text: modelData.fingerprint
                                     }
                                 }
                                 ToolButton {
@@ -963,6 +971,14 @@ Kirigami.ApplicationWindow {
 
                                     Menu {
                                         id: contactMenu
+                                        MenuItem {
+                                            text: "Ver chave pública…"
+                                            icon.name: "view-visible"
+                                            onTriggered: {
+                                                showKeyDialog.shownKey = modelData.pub;
+                                                showKeyDialog.open();
+                                            }
+                                        }
                                         MenuItem {
                                             text: "Copiar chave pública"
                                             icon.name: "edit-copy"
@@ -1067,6 +1083,24 @@ Kirigami.ApplicationWindow {
                     bridge.run = "add-contact";
                     contactLabelField.clear();
                     contactPubField.clear();
+                }
+            }
+
+            // Chave pública completa, só leitura e com quebra de linha. Não aparece na lista.
+            Kirigami.PromptDialog {
+                id: showKeyDialog
+                property string shownKey: ""
+                title: "Chave pública"
+                standardButtons: Kirigami.Dialog.Ok
+
+                TextArea {
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextArea.WrapAnywhere
+                    font.family: "monospace"
+                    text: showKeyDialog.shownKey
+                    implicitWidth: Kirigami.Units.gridUnit * 28
+                    implicitHeight: Kirigami.Units.gridUnit * 8
                 }
             }
 

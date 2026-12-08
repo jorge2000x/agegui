@@ -555,25 +555,41 @@ func openStore() *keystore.Store {
 	return keystore.Open(path)
 }
 
+// keyView é o que a tela recebe de cada chave: chave pública (para ações como
+// copiar e exportar), rótulo e fingerprint (o que a lista mostra). Não há segredo.
+type keyView struct {
+	Pub         string `json:"pub"`
+	Label       string `json:"label"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// keysView é o índice inteiro enviado à tela.
+type keysView struct {
+	Private  []keyView `json:"private"`
+	Contacts []keyView `json:"contacts"`
+}
+
 // publishKeys copia o índice (chaves privadas e contatos) para o QML, como JSON.
-// Só traz chaves públicas e rótulos; nada de segredo entra aqui.
+// Só traz chaves públicas, rótulos e fingerprints; nada de segredo entra aqui.
 //
-// Por que sempre listas não nulas: JSON de slice nil vira null, e o QML precisaria
-// tratar isso em todo lugar. Uma lista vazia é sempre []. Só roda na thread principal.
+// Por que listas não nulas: JSON de slice nil vira null, e o QML teria que tratar
+// isso em todo lugar. Só roda na thread principal.
 func (b *bridge) publishKeys() {
-	out := `{"private":[],"contacts":[]}`
+	const empty = `{"private":[],"contacts":[]}`
+	v := keysView{Private: []keyView{}, Contacts: []keyView{}}
 	if b.store != nil {
 		if idx, err := b.store.List(); err == nil {
-			if idx.Private == nil {
-				idx.Private = []keystore.Entry{}
+			for _, e := range idx.Private {
+				v.Private = append(v.Private, keyView{e.Pub, e.Label, keys.Fingerprint(e.Pub)})
 			}
-			if idx.Contacts == nil {
-				idx.Contacts = []keystore.Entry{}
-			}
-			if data, merr := json.Marshal(idx); merr == nil {
-				out = string(data)
+			for _, e := range idx.Contacts {
+				v.Contacts = append(v.Contacts, keyView{e.Pub, e.Label, keys.Fingerprint(e.Pub)})
 			}
 		}
+	}
+	out := empty
+	if data, err := json.Marshal(v); err == nil {
+		out = string(data)
 	}
 	b.props.Insert(keyKeysJSON, qt.NewQVariant14(out))
 }

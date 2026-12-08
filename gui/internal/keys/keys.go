@@ -12,6 +12,8 @@ package keys
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -197,6 +199,19 @@ func ParsePublicKeyFile(content []byte) ([]string, error) {
 		return nil, ErrNoPublicKeys
 	}
 	return out, nil
+}
+
+// Fingerprint devolve uma impressão digital curta da chave pública: os 4 primeiros
+// bytes do SHA-256 dela, em hexadecimal maiúsculo, no formato XXXX-XXXX.
+//
+// Para que serve: reconhecer a chave de relance na lista, sem ocupar a tela com
+// os ~2 KB de uma chave híbrida. Não é verificação de segurança: quem precisa
+// confirmar uma chave compara a chave completa (botão "Ver chave pública").
+// Alternativa rejeitada: mostrar a chave inteira na lista, que fica ilegível.
+func Fingerprint(pub string) string {
+	sum := sha256.Sum256([]byte(pub))
+	h := hex.EncodeToString(sum[:4])
+	return strings.ToUpper(h[:4] + "-" + h[4:])
 }
 
 // WritePublicFile grava uma chave pública em um arquivo novo, no formato de
