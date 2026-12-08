@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package keychain guarda a chave privada no keychain do sistema (Secret Service:
 // KWallet ou GNOME Keyring), pelo utilitário secret-tool (libsecret).
 //
@@ -10,61 +12,73 @@
 //     em /proc e no ps. Entra pelo stdin e sai pelo stdout;
 //   - a escrita e a leitura passam direto pela memória protegida (memguard), sem
 //     cópias intermediárias do exec no heap (ver Save e Load);
+//   - toda operação tem contexto: um serviço de senhas bloqueado ou um prompt de
+//     desbloqueio não pode travar o app para sempre;
 //   - mensagens de erro nunca incluem a saída do secret-tool, que pode citar o
 //     segredo.
 //
-// Só Linux. macOS e Windows não são suportados nesta versão (ver SECURITY.md).
+// Só Linux: o arquivo tem build tag linux, então o cross-compile para outro SO
+// falha alto, em vez de compilar um keychain que não funciona.
 package keychain
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os/exec"
-	"strings"
+	"time"
 
 	"github.com/awnumar/memguard"
+
+	"github.com/jorge2000x/agegui/gui/internal/keys"
 )
 
 // attrService é o atributo "service" usado para achar as chaves do app.
 const attrService = "agegui"
 
-// maxSecretSize é o mesmo limite de keys.MaxKeyFileSize. Não importamos o pacote
-// keys para não criar dependência circular entre keys, service e keychain.
-const maxSecretSize = 64 << 10
+// MaxSecretSize é o limite do conteúdo guardado. É o mesmo de keys.MaxKeyFileSize,
+// porque o conteúdo guardado é o arquivo de chave inteiro. Uma constante só, para
+// os dois limites não divergirem.
+const MaxSecretSize = keys.MaxKeyFileSize
+
+// waitDelay: depois que o contexto é cancelado e o processo é morto, o exec espera
+// este tempo pelos pipes antes de fechá-los à força. Evita que um filho que não
+// lê ou não escreve deixe o Wait preso.
+const waitDelay = 5 * time.Second
 
 var (
-	// ErrUnavailable: secret-tool não está instalado, o serviço de senhas não
-	// responde ou a operação falhou por motivo do sistema.
+	// ErrUnavailable: secret-tool não está instalado ou não foi possível iniciá-lo.
 	ErrUnavailable = errors.New("keychain do sistema indisponível (instale libsecret-tools e tenha um serviço de senhas ativo)")
 
-	// ErrNotFound: nenhuma chave guardada para a chave pública informada.
+	// ErrNotFound: a leitura funcionou e não há nenhuma chave para a chave pública.
 	ErrNotFound = errors.New("chave não encontrada no keychain")
 
-	// ErrTooLarge: o conteúdo guardado passa de maxSecretSize.
+	// ErrLookupFailed: a leitura falhou. O secret-tool não distingue "item não existe"
+	// de "serviço bloqueado ou indisponível", então a mensagem cobre os dois casos.
+	ErrLookupFailed = errors.New("não foi possível ler a chave do keychain: ela pode não existir, ou o serviço de senhas está bloqueado ou indisponível")
+
+	// ErrTooLarge: o conteúdo guardado passa de MaxSecretSize.
 	ErrTooLarge = errors.New("conteúdo grande demais para o keychain")
 
-	// ErrInvalidPublicKey: o texto não tem a forma de uma chave pública do age.
-	// Recusado antes de chamar o secret-tool, porque a chave vira argumento de
-	// linha de comando. Uma chave PRIVADA colada aqui iria para o argv, visível
-	// a outros usuários em /proc.
-	ErrInvalidPublicKey = errors.New("a chave informada não é uma chave pública do age (age1…)")
+	// ErrEmptySecret: conteúdo vazio não é guardado; um item vazio seria lido como "não encontrado".
+	ErrEmptySecret = errors.New("conteúdo vazio não pode ser guardado no keychain")
 
-	// ErrDeleteFailed: o secret-tool não removeu o item. A documentação dele não
-	// distingue "não existe" de "serviço indisponível", então a mensagem cobre os dois.
-	ErrDeleteFailed = errors.New("não foi possível remover a chave do keychain: ela pode não existir, ou o serviço de senhas está indisponível")
+	// ErrInvalidPublicKey: a chave pública não é válida. Recusada antes de chamar o
+	// secret-tool, porque a chave vira argumento de linha de comando. Uma chave
+	// PRIVADA colada aqui iria para o argv, visível a outros usuários em /proc.
+	ErrInvalidPublicKey = keys.ErrInvalidPublicKey
+
+	// ErrDeleteFailed: o secret-tool não confirmou a remoção. Ver Delete.
+	ErrDeleteFailed = errors.New("o keychain não confirmou a remoção: a chave pode não existir, ou o serviço está bloqueado")
+
+	// ErrTimedOut: o serviço de senhas não respondeu dentro do prazo. Pode estar
+	// esperando o usuário desbloquear a carteira.
+	ErrTimedOut = errors.New("o serviço de senhas não respondeu a tempo (pode estar esperando o desbloqueio)")
 )
 
-// maxPublicKeyLen cobre a maior chave pública prevista: a híbrida, de cerca de 2 KB.
-const maxPublicKeyLen = 4096
-
-// checkPublicKey aceita só texto com a forma de uma chave pública do age: começa
-// com "age1" e não tem espaço nem quebra de linha. Nenhum prefixo de chave privada
-// ("AGE-SECRET-KEY") passa. Roda antes de qualquer chamada ao secret-tool.
+// checkPublicKey confere a chave pública com o parser do age (ver keys.ValidPublicKey).
 func checkPublicKey(pub string) error {
-	if !strings.HasPrefix(pub, "age1") || len(pub) > maxPublicKeyLen || strings.ContainsAny(pub, " \t\r\n") {
-		return ErrInvalidPublicKey
-	}
-	return nil
+	return keys.ValidPublicKey(pub)
 }
 
 // tool devolve o caminho absoluto do secret-tool, resolvido pelo PATH.
@@ -80,18 +94,30 @@ func tool() (string, error) {
 	return p, nil
 }
 
+// ctxError troca o erro genérico por ErrTimedOut quando o motivo foi o contexto.
+// Assim quem chama sabe que o problema é prazo, não falha do sistema.
+func ctxError(ctx context.Context, fallback error) error {
+	if ctx.Err() != nil {
+		return ErrTimedOut
+	}
+	return fallback
+}
+
 // Save guarda o conteúdo da chave (secret) no keychain, indexado pela chave
 // pública pub. Se já existir um item com a mesma chave pública, o secret-tool
 // substitui o anterior.
 //
 // Como funciona: abre o secret-tool com StdinPipe e escreve os bytes direto da
 // memória protegida no pipe. A alternativa cmd.Stdin = bytes.NewReader(...) faz o
-// exec copiar os dados por um buffer de 32 KiB no heap, que não é zerado.
+// exec copiar os dados por um buffer no heap, que não é zerado.
 //
 // A saída do secret-tool é descartada (Stdout e Stderr nil): ela não deve conter
 // o segredo, mas não queremos o risco de ecoá-lo na interface.
-func Save(pub string, secret []byte) error {
-	if len(secret) > maxSecretSize {
+func Save(ctx context.Context, pub string, secret []byte) error {
+	if len(secret) == 0 {
+		return ErrEmptySecret
+	}
+	if len(secret) > MaxSecretSize {
 		return ErrTooLarge
 	}
 	if err := checkPublicKey(pub); err != nil {
@@ -101,8 +127,9 @@ func Save(pub string, secret []byte) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(t, "store", "--label=agegui "+pub,
+	cmd := exec.CommandContext(ctx, t, "store", "--label=agegui "+pub,
 		"service", attrService, "public-key", pub)
+	cmd.WaitDelay = waitDelay
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ErrUnavailable
@@ -114,7 +141,7 @@ func Save(pub string, secret []byte) error {
 	_, werr := stdin.Write(secret)
 	cerr := stdin.Close()
 	if err := cmd.Wait(); err != nil || werr != nil || cerr != nil {
-		return ErrUnavailable
+		return ctxError(ctx, ErrUnavailable)
 	}
 	return nil
 }
@@ -124,18 +151,15 @@ func Save(pub string, secret []byte) error {
 // vale durante a chamada e não pode guardá-lo. Quem chama nunca tem a posse do buffer.
 //
 // Como funciona: lê a saída do secret-tool com StdoutPipe direto para um buffer
-// de memória protegida de tamanho máximo + 1. Se a saída for maior que o limite,
-// mata o processo antes de esperar por ele (sem isso, o secret-tool ficaria
-// bloqueado escrevendo num pipe cheio e o Wait nunca retornaria). Depois do Wait,
-// use recebe só os bytes lidos, sem copiá-los para um segundo buffer.
+// protegido de tamanho máximo + 1. Se a saída for maior que o limite, mata o
+// processo antes de esperar por ele (sem isso, o secret-tool ficaria bloqueado
+// escrevendo num pipe cheio e o Wait nunca retornaria). Depois do Wait, use recebe
+// só os bytes lidos, sem copiá-los para um segundo buffer.
 //
-// Por que callback: a versão anterior devolvia um buffer novo, copiando o segredo
-// de um buffer protegido para outro. Com o callback há um único dono da memória,
-// e o escopo do segredo fica visível no código de quem o usa.
-//
-// Alternativa rejeitada: cmd.Stdout = &bytes.Buffer. Ele cresce por cópia (deixa
-// cópias antigas no heap) e o exec copia por um buffer intermediário.
-func Load(pub string, use func(secret []byte) error) error {
+// Ordem das checagens: prazo, falha de leitura, tamanho, código de saída, vazio.
+// Código de saída diferente de zero vira ErrLookupFailed, nunca ErrNotFound: se o
+// serviço estiver bloqueado, o app não pode concluir "a chave não existe".
+func Load(ctx context.Context, pub string, use func(secret []byte) error) error {
 	if err := checkPublicKey(pub); err != nil {
 		return err
 	}
@@ -146,10 +170,11 @@ func Load(pub string, use func(secret []byte) error) error {
 	// Buffer protegido antes de iniciar o processo: se a alocação falhar, nenhum
 	// secret-tool chega a rodar. memguard.NewBuffer não devolve erro (entra em
 	// pânico em falha de alocação).
-	raw := memguard.NewBuffer(maxSecretSize + 1)
+	raw := memguard.NewBuffer(MaxSecretSize + 1)
 	defer raw.Destroy()
 
-	cmd := exec.Command(t, "lookup", "service", attrService, "public-key", pub)
+	cmd := exec.CommandContext(ctx, t, "lookup", "service", attrService, "public-key", pub)
+	cmd.WaitDelay = waitDelay
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return ErrUnavailable
@@ -159,31 +184,37 @@ func Load(pub string, use func(secret []byte) error) error {
 	}
 
 	n, rerr := io.ReadFull(stdout, raw.Bytes())
-	if n > maxSecretSize {
-		_ = cmd.Process.Kill() // ver o comentário de Load: evita travar o Wait
+	if n > MaxSecretSize {
+		_ = cmd.Process.Kill() // evita travar o Wait com o pipe cheio
 	}
 	werr := cmd.Wait()
 
+	if ctx.Err() != nil {
+		return ErrTimedOut
+	}
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
 		return ErrUnavailable
 	}
-	if n > maxSecretSize {
+	if n > MaxSecretSize {
 		return ErrTooLarge
 	}
-	// secret-tool sai com erro quando não acha o item; também tratamos saída vazia.
-	if werr != nil || n == 0 {
+	if werr != nil {
+		return ErrLookupFailed
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return use(raw.Bytes()[:n])
 }
 
-// Delete remove a chave guardada para pub. Não remove o arquivo de chave que
-// possa existir no disco: isso é responsabilidade de quem chama.
+// Delete pede ao keychain que remova a chave guardada para pub. Não lê o segredo:
+// usa só "clear".
 //
-// Não lê o segredo: usa só "clear", que remove os itens que casam com os atributos.
-// Limite: o secret-tool não remove itens bloqueados e não diz isso no código de
-// saída; por isso o app não promete remoção que não pode confirmar.
-func Delete(pub string) error {
+// Limite importante: o secret-tool não remove itens bloqueados, e o código de saída
+// não diz se algo foi removido ou se nada casou. Por isso o erro ErrDeleteFailed
+// significa "não confirmado", e a GUI não deve afirmar que a chave foi apagada com
+// certeza. Não remove arquivo de chave que exista no disco.
+func Delete(ctx context.Context, pub string) error {
 	if err := checkPublicKey(pub); err != nil {
 		return err
 	}
@@ -191,8 +222,10 @@ func Delete(pub string) error {
 	if err != nil {
 		return err
 	}
-	if err := exec.Command(t, "clear", "service", attrService, "public-key", pub).Run(); err != nil {
-		return ErrDeleteFailed
+	cmd := exec.CommandContext(ctx, t, "clear", "service", attrService, "public-key", pub)
+	cmd.WaitDelay = waitDelay
+	if err := cmd.Run(); err != nil {
+		return ctxError(ctx, ErrDeleteFailed)
 	}
 	return nil
 }

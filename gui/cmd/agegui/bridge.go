@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -338,7 +339,9 @@ func (b *bridge) keygen(toKeychain bool) {
 		defer file.Destroy()
 
 		if toKeychain {
-			if err := keychain.Save(pub, file.Bytes()); err != nil {
+			ctx, cancel := keychainContext()
+			defer cancel()
+			if err := keychain.Save(ctx, pub, file.Bytes()); err != nil {
 				return outcome{}, err
 			}
 			return outcome{
@@ -453,10 +456,12 @@ func (b *bridge) decryptKeys() {
 func (b *bridge) deleteKeychain() {
 	pub := strings.TrimSpace(b.props.Value(keyKeychainPub).ToString())
 	b.runAsync(func() (outcome, error) {
-		if err := keychain.Delete(pub); err != nil {
+		ctx, cancel := keychainContext()
+		defer cancel()
+		if err := keychain.Delete(ctx, pub); err != nil {
 			return outcome{}, err
 		}
-		return outcome{msg: "Chave removida do keychain. Um arquivo de chave que exista no disco não foi apagado."}, nil
+		return outcome{msg: "Pedido de remoção enviado ao keychain; não consegui confirmar que a chave foi apagada. Um arquivo de chave no disco não é alterado."}, nil
 	})
 }
 
@@ -471,13 +476,42 @@ func loadIdentities(path, pub string) ([]age.Identity, bool, error) {
 	if path != "" {
 		return keys.LoadIdentities(path)
 	}
+	ctx, cancel := keychainContext()
+	defer cancel()
 	var ids []age.Identity
-	err := keychain.Load(pub, func(secret []byte) error {
+	err := keychain.Load(ctx, pub, func(secret []byte) error {
 		var perr error
 		ids, perr = keys.ParseIdentityContent(secret)
-		return perr
+		if perr != nil {
+			return perr
+		}
+		// Vínculo: a chave guardada sob o índice pub tem que ser de fato a chave pub.
+		// Sem isso, um item trocado no keychain faria o app usar outra chave em silêncio.
+		derived, derr := keys.PublicKeys(ids)
+		if derr != nil || !containsString(derived, pub) {
+			return errKeyMismatch
+		}
+		return nil
 	})
 	return ids, false, err
+}
+
+// keychainContext dá prazo às operações do keychain. Dois minutos cobrem o tempo
+// de o usuário digitar a senha da carteira; depois disso o app desiste e avisa.
+func keychainContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 2*time.Minute)
+}
+
+// errKeyMismatch: a chave guardada não corresponde à chave pública pedida.
+var errKeyMismatch = errors.New("a chave guardada no keychain não corresponde à chave pública pedida")
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // inspect lê o cabeçalho de um arquivo e devolve só o resumo das contagens.
@@ -598,6 +632,10 @@ func describe(err error) string {
 		errors.Is(err, keychain.ErrTooLarge),
 		errors.Is(err, keychain.ErrInvalidPublicKey),
 		errors.Is(err, keychain.ErrDeleteFailed),
+		errors.Is(err, keychain.ErrLookupFailed),
+		errors.Is(err, keychain.ErrEmptySecret),
+		errors.Is(err, keychain.ErrTimedOut),
+		errors.Is(err, errKeyMismatch),
 		errors.Is(err, errKeyFileExists):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):

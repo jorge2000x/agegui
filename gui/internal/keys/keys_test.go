@@ -23,9 +23,13 @@ func TestGenerateHybridIsDefaultFormat(t *testing.T) {
 	if !bytes.Contains(file.Bytes(), []byte("AGE-SECRET-KEY-PQ-1")) {
 		t.Fatal("arquivo sem chave privada híbrida")
 	}
-	got, ok := PublicKey(file.Bytes())
-	if !ok || got != pub {
-		t.Fatal("comentário '# public key:' não bate com a chave devolvida")
+	ids, err := ParseIdentityContent(file.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubs, err := PublicKeys(ids)
+	if err != nil || len(pubs) != 1 || pubs[0] != pub {
+		t.Fatalf("chave pública derivada da privada não bate com a devolvida: %v", pubs)
 	}
 }
 
@@ -115,9 +119,9 @@ func TestGeneratedContentParsesBack(t *testing.T) {
 	if len(ids) != 1 {
 		t.Fatalf("esperada 1 identidade, veio %d", len(ids))
 	}
-	got, ok := PublicKey(file.Bytes())
-	if !ok || got != pub {
-		t.Fatal("chave pública do arquivo não bate com a devolvida")
+	pubs, err := PublicKeys(ids)
+	if err != nil || len(pubs) != 1 || pubs[0] != pub {
+		t.Fatalf("chave pública derivada não bate com a devolvida: %v", pubs)
 	}
 }
 

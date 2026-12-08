@@ -7,7 +7,7 @@
 // Limite conhecido: a biblioteca age cria a chave como string no heap do Go
 // (X25519Identity.String, ParseIdentities, ParseX25519Identity). Essas cópias não
 // podem ser zeradas daqui. Controlamos as cópias que criamos: o arquivo montado
-// (Generate) e o buffer de leitura (LoadIdentities). Ver SECURITY.md.
+// (Generate) e o buffer de leitura (ReadKeyFile). Ver SECURITY.md.
 package keys
 
 import (
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,8 +45,12 @@ const (
 
 // MaxKeyFileSize é o tamanho máximo de um arquivo de chave. Uma chave tem poucos
 // KB; o limite impede carregar arquivos enormes para a memória protegida, que é
-// um recurso escasso (RLIMIT_MEMLOCK).
+// um recurso escasso (RLIMIT_MEMLOCK). O keychain usa o mesmo limite, porque o
+// conteúdo guardado é o arquivo de chave inteiro.
 const MaxKeyFileSize = 64 << 10
+
+// maxPublicKeyLen cobre a maior chave pública prevista: a híbrida, de cerca de 2 KB.
+const maxPublicKeyLen = 4096
 
 var (
 	// ErrUnknownKind: tipo de chave fora de Hybrid e Classic.
@@ -57,7 +62,32 @@ var (
 	// ErrInvalidKey: o conteúdo não é uma chave privada do age. A mensagem não
 	// inclui o conteúdo, para não vazar a chave em logs ou na tela.
 	ErrInvalidKey = errors.New("o arquivo não contém uma chave privada do age válida")
+	// ErrInvalidPublicKey: o texto não é uma chave pública do age válida. Vale para
+	// chave X25519 (age1…) e híbrida (age1pq1…). Não ecoa o texto.
+	ErrInvalidPublicKey = errors.New("a chave informada não é uma chave pública do age (age1…)")
 )
+
+// ValidPublicKey confere se pub é uma chave pública do age de verdade, usando o
+// próprio parser da biblioteca (que valida o formato bech32 e o tamanho).
+//
+// Por que não só um prefixo: uma chave com caracteres de controle ou com a forma
+// certa mas conteúdo inválido não pode chegar ao keychain nem ao índice. Chave
+// privada (AGE-SECRET-KEY…) é recusada pelo prefixo, antes do parser.
+func ValidPublicKey(pub string) error {
+	if len(pub) > maxPublicKeyLen || !strings.HasPrefix(pub, "age1") {
+		return ErrInvalidPublicKey
+	}
+	var err error
+	if strings.HasPrefix(pub, "age1pq1") {
+		_, err = age.ParseHybridRecipient(pub)
+	} else {
+		_, err = age.ParseX25519Recipient(pub)
+	}
+	if err != nil {
+		return ErrInvalidPublicKey
+	}
+	return nil
+}
 
 // Generate cria um par de chaves do tipo kind.
 //
@@ -122,22 +152,24 @@ func WriteFile(dst string, file *memguard.LockedBuffer) error {
 	})
 }
 
-// LoadIdentities lê um arquivo de chave privada e devolve as identidades. Também
-// informa se o arquivo tem permissão para grupo ou outros (loosePerms), para a
-// GUI avisar, como o ssh faz.
+// ReadKeyFile lê um arquivo de chave e devolve o conteúdo em memória protegida,
+// com o tamanho exato do arquivo. Também informa se o arquivo tem permissão para
+// grupo ou outros (loosePerms), para a GUI avisar, como o ssh faz.
 //
-// Como funciona: abre o arquivo e confere pelo descritor aberto (Stat após
-// Open), não pelo caminho, para não ser enganado por troca de arquivo no meio.
-// Lê os bytes direto para memória protegida (memguard.NewBuffer), sem
-// io.ReadAll, que deixaria cópias antigas no heap ao crescer.
+// Como funciona: abre o arquivo com O_NONBLOCK e confere o tipo pelo descritor
+// aberto (Stat após Open), não pelo caminho. Assim um FIFO não trava a abertura e
+// não há troca de arquivo entre a checagem e a leitura. A leitura vai direto para
+// memória protegida (memguard.NewBuffer), sem io.ReadAll, que deixaria cópias
+// antigas no heap ao crescer.
 //
-// Só um limite de tamanho, o do buffer: ele tem 1 byte a mais que MaxKeyFileSize.
-// Se o arquivo for maior, a leitura enche o buffer e a função recusa. Não há Stat
-// de tamanho separado, então não existe janela entre a checagem e a leitura.
+// O buffer tem 1 byte a mais que MaxKeyFileSize: se o arquivo for maior, a
+// leitura enche o buffer e a função recusa. Não há Stat de tamanho separado, então
+// não existe janela entre a checagem e a leitura.
 //
-// Alternativa rejeitada: io.ReadAll (vaza cópias do segredo ao crescer) e
-// bufio.Scanner por linha (copia cada linha para o heap).
-func LoadIdentities(path string) (ids []age.Identity, loosePerms bool, err error) {
+// Ao final, o conteúdo é copiado para um buffer do tamanho exato. A cópia é
+// protegida e zera o buffer temporário, então o temporário de tamanho máximo não
+// fica com o conteúdo.
+func ReadKeyFile(path string) (*memguard.LockedBuffer, bool, error) {
 	// O_NONBLOCK: um FIFO sem escritor não bloqueia aqui; a checagem de tipo abaixo recusa.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -167,13 +199,28 @@ func LoadIdentities(path string) (ids []age.Identity, loosePerms bool, err error
 	if n > MaxKeyFileSize {
 		return nil, false, ErrTooLarge
 	}
+	if n == 0 {
+		return nil, false, ErrInvalidKey
+	}
 
-	ids, err = ParseIdentityContent(buf.Bytes()[:n])
+	out := memguard.NewBufferFromBytes(buf.Bytes()[:n])
+	return out, info.Mode().Perm()&0o077 != 0, nil
+}
+
+// LoadIdentities lê um arquivo de chave privada e devolve as identidades e o aviso
+// de permissão. Usa ReadKeyFile, depois analisa o conteúdo e destrói o buffer.
+func LoadIdentities(path string) ([]age.Identity, bool, error) {
+	content, loose, err := ReadKeyFile(path)
 	if err != nil {
 		return nil, false, err
 	}
-	loosePerms = info.Mode().Perm()&0o077 != 0
-	return ids, loosePerms, nil
+	defer content.Destroy()
+
+	ids, err := ParseIdentityContent(content.Bytes())
+	if err != nil {
+		return nil, false, err
+	}
+	return ids, loose, nil
 }
 
 // ParseIdentityContent converte o conteúdo de um arquivo de chave em identidades.
@@ -192,20 +239,23 @@ func ParseIdentityContent(content []byte) ([]age.Identity, error) {
 	return ids, nil
 }
 
-// PublicKey devolve a chave pública gravada no comentário "# public key:" do
-// conteúdo de uma chave (o formato que Generate escreve). A chave pública não é
-// segredo, então pode ser devolvida como string. Usada para indexar o keychain.
+// PublicKeys devolve as chaves públicas das identidades, derivadas da própria
+// chave privada com Recipient(). Não lê comentário do arquivo: um arquivo
+// adulterado não consegue fazer o índice do keychain apontar para outra chave.
 //
-// Alternativa: derivar a chave pública da privada com age.Identity.Recipient().
-// Mais segura contra arquivos adulterados, mas exige analisar a chave inteira.
-// Como o keychain usa só o índice, o comentário basta; a análise completa fica
-// para quando a chave for carregada.
-func PublicKey(content []byte) (string, bool) {
-	const prefix = "# public key: "
-	for _, line := range bytes.Split(content, []byte("\n")) {
-		if bytes.HasPrefix(line, []byte(prefix)) {
-			return string(line[len(prefix):]), true
+// Alternativa rejeitada: ler o comentário "# public key:" do arquivo. É texto
+// controlado por quem fez o arquivo, então não prova que a chave bate com o segredo.
+func PublicKeys(ids []age.Identity) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		switch v := id.(type) {
+		case *age.X25519Identity:
+			out = append(out, v.Recipient().String())
+		case *age.HybridIdentity:
+			out = append(out, v.Recipient().String())
+		default:
+			return nil, ErrInvalidKey
 		}
 	}
-	return "", false
+	return out, nil
 }

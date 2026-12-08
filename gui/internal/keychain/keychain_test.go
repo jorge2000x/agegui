@@ -1,86 +1,131 @@
+//go:build linux
+
 package keychain
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"filippo.io/age"
 )
 
-// Sem secret-tool no PATH, as operações devem falhar com ErrUnavailable e nunca
-// tentar gravar ou ler algo. Isto roda em qualquer máquina, sem o serviço de
-// senhas real.
-func TestUnavailableWithoutSecretTool(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // diretório vazio: nada executável
-
-	if err := Save("age1xyz", []byte("segredo")); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Save: esperado ErrUnavailable, veio %v", err)
-	}
-	called := false
-	err := Load("age1xyz", func([]byte) error { called = true; return nil })
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Load: esperado ErrUnavailable, veio %v", err)
-	}
-	if called {
-		t.Fatal("Load chamou o callback sem segredo")
-	}
-	if err := Delete("age1xyz"); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Delete: esperado ErrUnavailable, veio %v", err)
-	}
-}
-
-// Uma chave PRIVADA no lugar da pública é recusada antes de qualquer execução.
-// Mesmo sem secret-tool no PATH, o erro tem que ser ErrInvalidPublicKey: isso
-// prova que a validação roda antes da busca do programa e antes do argv.
-func TestPrivateKeyRejectedBeforeAnyCommand(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	priv := "AGE-SECRET-KEY-1ABCDEF"
-	if err := Delete(priv); !errors.Is(err, ErrInvalidPublicKey) {
-		t.Fatalf("Delete: esperado ErrInvalidPublicKey, veio %v", err)
-	}
-	if err := Save(priv, []byte("x")); !errors.Is(err, ErrInvalidPublicKey) {
-		t.Fatalf("Save: esperado ErrInvalidPublicKey, veio %v", err)
-	}
-	if err := Load("age1 com espaco", func([]byte) error { return nil }); !errors.Is(err, ErrInvalidPublicKey) {
-		t.Fatalf("Load: esperado ErrInvalidPublicKey, veio %v", err)
-	}
-}
-
-// Um segredo acima do limite é recusado antes de chamar qualquer programa.
-func TestSaveRejectsOversizedSecret(t *testing.T) {
-	big := make([]byte, maxSecretSize+1)
-	if err := Save("age1xyz", big); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("esperado ErrTooLarge, veio %v", err)
-	}
-}
-
-// fakeSecretTool cria um secret-tool de mentira em um diretório temporário. Ele
-// imprime o conteúdo de payload e sai com código 0. Assim o caminho de Load (leitura
-// do pipe, limite de tamanho, Kill) é testado sem o serviço de senhas real.
-// Retorna o diretório, para ser usado como PATH.
-func fakeSecretTool(t *testing.T, payload []byte) string {
+// keychainValidPub gera uma chave pública X25519 real, para os testes que precisam
+// de uma chave válida.
+func keychainValidPub(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	data := filepath.Join(dir, "payload")
-	if err := os.WriteFile(data, payload, 0o600); err != nil {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nexec /bin/cat '" + data + "'\n"
+	return id.Recipient().String()
+}
+
+// fakeTool cria um secret-tool de mentira em um diretório temporário, com o corpo
+// de shell informado, e devolve o diretório para usar como PATH. Assim os
+// caminhos de Load, Save e Delete são testados sem o serviço de senhas real.
+func fakeTool(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n" + body + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "secret-tool"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir
 }
 
+// fakePayload escreve payload em um arquivo e devolve o corpo de shell que o
+// imprime, seguido de exit code.
+func fakePayload(t *testing.T, payload []byte, exit int) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(file, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := "/bin/cat '" + file + "'"
+	if exit != 0 {
+		body += "\nexit " + string(rune('0'+exit))
+	}
+	return body
+}
+
+// Sem secret-tool no PATH, as operações falham com ErrUnavailable e nunca chamam
+// o callback.
+func TestUnavailableWithoutSecretTool(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	ctx := context.Background()
+	pub := keychainValidPub(t)
+
+	if err := Save(ctx, pub, []byte("segredo")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Save: esperado ErrUnavailable, veio %v", err)
+	}
+	called := false
+	err := Load(ctx, pub, func([]byte) error { called = true; return nil })
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Load: esperado ErrUnavailable, veio %v", err)
+	}
+	if called {
+		t.Fatal("Load chamou o callback sem segredo")
+	}
+	if err := Delete(ctx, pub); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Delete: esperado ErrUnavailable, veio %v", err)
+	}
+}
+
+// Chave privada e texto com caractere de controle são recusados antes de qualquer
+// execução: mesmo sem secret-tool no PATH, o erro é ErrInvalidPublicKey. Isso prova
+// que a validação roda antes da busca do programa e antes do argv.
+func TestInvalidPublicKeyRejectedBeforeAnyCommand(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	ctx := context.Background()
+	valid := keychainValidPub(t)
+
+	for _, bad := range []string{
+		"AGE-SECRET-KEY-1ABCDEF",
+		"age1 com espaco",
+		valid + "\x1b[31m",
+		valid + "\x00",
+		"age1",
+	} {
+		if err := Delete(ctx, bad); !errors.Is(err, ErrInvalidPublicKey) {
+			t.Fatalf("Delete(%q): esperado ErrInvalidPublicKey, veio %v", bad, err)
+		}
+		if err := Save(ctx, bad, []byte("x")); !errors.Is(err, ErrInvalidPublicKey) {
+			t.Fatalf("Save(%q): esperado ErrInvalidPublicKey, veio %v", bad, err)
+		}
+		if err := Load(ctx, bad, func([]byte) error { return nil }); !errors.Is(err, ErrInvalidPublicKey) {
+			t.Fatalf("Load(%q): esperado ErrInvalidPublicKey, veio %v", bad, err)
+		}
+	}
+}
+
+// Conteúdo vazio e acima do limite são recusados antes de chamar o programa.
+func TestSaveRejectsEmptyAndOversized(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	ctx := context.Background()
+	pub := keychainValidPub(t)
+
+	if err := Save(ctx, pub, nil); !errors.Is(err, ErrEmptySecret) {
+		t.Fatalf("vazio: esperado ErrEmptySecret, veio %v", err)
+	}
+	if err := Save(ctx, pub, make([]byte, MaxSecretSize+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("grande: esperado ErrTooLarge, veio %v", err)
+	}
+}
+
 // Saída exatamente no limite: o callback recebe os bytes completos, sem cortes.
 func TestLoadAtLimitDeliversFullSecret(t *testing.T) {
-	want := bytes.Repeat([]byte("k"), maxSecretSize)
-	t.Setenv("PATH", fakeSecretTool(t, want))
+	want := bytes.Repeat([]byte("k"), MaxSecretSize)
+	t.Setenv("PATH", fakeTool(t, fakePayload(t, want, 0)))
 
 	var got []byte
-	err := Load("age1xyz", func(s []byte) error {
-		got = append([]byte(nil), s...) // cópia só para comparar; o teste não guarda o original
+	err := Load(context.Background(), keychainValidPub(t), func(s []byte) error {
+		got = append([]byte(nil), s...) // cópia só para comparar no teste
 		return nil
 	})
 	if err != nil {
@@ -91,13 +136,13 @@ func TestLoadAtLimitDeliversFullSecret(t *testing.T) {
 	}
 }
 
-// Saída acima do limite: ErrTooLarge, e o callback nunca é chamado. Este é o caso
-// que exercita o Kill, porque o processo escreveria mais do que o buffer aceita.
+// Saída acima do limite: ErrTooLarge, e o callback nunca é chamado. Exercita o Kill,
+// porque o processo escreveria mais do que o buffer aceita.
 func TestLoadOverLimitIsRefused(t *testing.T) {
-	t.Setenv("PATH", fakeSecretTool(t, bytes.Repeat([]byte("k"), maxSecretSize+100)))
+	t.Setenv("PATH", fakeTool(t, fakePayload(t, bytes.Repeat([]byte("k"), MaxSecretSize+100), 0)))
 
 	called := false
-	err := Load("age1xyz", func([]byte) error { called = true; return nil })
+	err := Load(context.Background(), keychainValidPub(t), func([]byte) error { called = true; return nil })
 	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("esperado ErrTooLarge, veio %v", err)
 	}
@@ -106,26 +151,93 @@ func TestLoadOverLimitIsRefused(t *testing.T) {
 	}
 }
 
-// Saída vazia é tratada como item não encontrado, sem chamar o callback.
-func TestLoadEmptyIsNotFound(t *testing.T) {
-	t.Setenv("PATH", fakeSecretTool(t, nil))
+// Código de saída diferente de zero é falha de leitura, NUNCA "não encontrada".
+// Mutação que detecta: voltar a mapear qualquer werr para ErrNotFound. Um serviço
+// bloqueado não pode fazer o app concluir que a chave não existe.
+func TestLoadNonZeroExitIsLookupFailedNotNotFound(t *testing.T) {
+	t.Setenv("PATH", fakeTool(t, fakePayload(t, []byte("qualquer"), 3)))
 
 	called := false
-	err := Load("age1xyz", func([]byte) error { called = true; return nil })
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("esperado ErrNotFound, veio %v", err)
+	err := Load(context.Background(), keychainValidPub(t), func([]byte) error { called = true; return nil })
+	if !errors.Is(err, ErrLookupFailed) {
+		t.Fatalf("esperado ErrLookupFailed, veio %v", err)
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Fatal("falha do serviço classificada como chave inexistente")
 	}
 	if called {
-		t.Fatal("callback chamado com saída vazia")
+		t.Fatal("callback chamado com falha de leitura")
 	}
 }
 
-// Um erro do próprio callback volta ao chamador sem ser trocado.
+// Saída vazia com código zero é "não encontrada".
+func TestLoadEmptyExitZeroIsNotFound(t *testing.T) {
+	t.Setenv("PATH", fakeTool(t, fakePayload(t, nil, 0)))
+
+	err := Load(context.Background(), keychainValidPub(t), func([]byte) error { return nil })
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("esperado ErrNotFound, veio %v", err)
+	}
+}
+
+// Erro do próprio callback volta sem ser trocado.
 func TestLoadPropagatesCallbackError(t *testing.T) {
-	t.Setenv("PATH", fakeSecretTool(t, []byte("conteudo")))
+	t.Setenv("PATH", fakeTool(t, fakePayload(t, []byte("conteudo"), 0)))
 
 	sentinel := errors.New("sentinela")
-	if err := Load("age1xyz", func([]byte) error { return sentinel }); !errors.Is(err, sentinel) {
+	if err := Load(context.Background(), keychainValidPub(t), func([]byte) error { return sentinel }); !errors.Is(err, sentinel) {
 		t.Fatalf("esperado o erro do callback, veio %v", err)
+	}
+}
+
+// Timeout em Load: um secret-tool que nunca responde não pode travar o app. Com
+// prazo de 300 ms, a chamada tem que voltar em poucos segundos com ErrTimedOut.
+// Mutação que detecta: remover CommandContext (o teste trava até o sleep de 30 s).
+func TestLoadTimesOut(t *testing.T) {
+	t.Setenv("PATH", fakeTool(t, "exec /bin/sleep 30"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := Load(ctx, keychainValidPub(t), func([]byte) error { return nil })
+	if !errors.Is(err, ErrTimedOut) {
+		t.Fatalf("esperado ErrTimedOut, veio %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Load demorou %v depois do prazo", elapsed)
+	}
+}
+
+// Timeout em Save: o mesmo para a gravação, com um programa que não lê o stdin.
+func TestSaveTimesOut(t *testing.T) {
+	t.Setenv("PATH", fakeTool(t, "exec /bin/sleep 30"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := Save(ctx, keychainValidPub(t), []byte("segredo de teste"))
+	if !errors.Is(err, ErrTimedOut) {
+		t.Fatalf("esperado ErrTimedOut, veio %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Save demorou %v depois do prazo", elapsed)
+	}
+}
+
+// Delete com código de saída de falha vira ErrDeleteFailed, nunca sucesso silencioso.
+func TestDeleteFailureIsReported(t *testing.T) {
+	t.Setenv("PATH", fakeTool(t, "exit 1"))
+	if err := Delete(context.Background(), keychainValidPub(t)); !errors.Is(err, ErrDeleteFailed) {
+		t.Fatalf("esperado ErrDeleteFailed, veio %v", err)
+	}
+}
+
+// As mensagens de erro não podem conter a chave pública nem o caminho do programa.
+func TestErrorsDoNotEchoInputs(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	pub := keychainValidPub(t)
+	err := Delete(context.Background(), pub)
+	if err == nil || strings.Contains(err.Error(), pub) {
+		t.Fatalf("erro ausente ou ecoando a chave: %v", err)
 	}
 }
