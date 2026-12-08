@@ -897,7 +897,11 @@ Kirigami.ApplicationWindow {
 
                     }
                         Kirigami.PlaceholderMessage {
-                            anchors.centerIn: parent
+                            // Preso ao topo da aba, logo abaixo do cabeçalho: centralizar não
+                            // funcionou, porque a área da aba pode ser maior que a janela.
+                            anchors.top: parent.top
+                            anchors.topMargin: Kirigami.Units.largeSpacing * 2
+                            anchors.horizontalCenter: parent.horizontalCenter
                             width: parent.width - Kirigami.Units.largeSpacing * 2
                             visible: ownList.count === 0
                             icon.name: "dialog-password"
@@ -1011,7 +1015,11 @@ Kirigami.ApplicationWindow {
 
                     }
                         Kirigami.PlaceholderMessage {
-                            anchors.centerIn: parent
+                            // Preso ao topo da aba, logo abaixo do cabeçalho: centralizar não
+                            // funcionou, porque a área da aba pode ser maior que a janela.
+                            anchors.top: parent.top
+                            anchors.topMargin: Kirigami.Units.largeSpacing * 2
+                            anchors.horizontalCenter: parent.horizontalCenter
                             width: parent.width - Kirigami.Units.largeSpacing * 2
                             visible: contactList.count === 0
                             icon.name: "system-users"
