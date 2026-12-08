@@ -49,6 +49,10 @@ const (
 // conteúdo guardado é o arquivo de chave inteiro.
 const MaxKeyFileSize = 64 << 10
 
+// MaxPublicKeysPerFile limita quantas chaves públicas um arquivo de destinatários
+// pode trazer. Igual ao limite de destinatários da cifragem (agecrypt.MaxRecipients).
+const MaxPublicKeysPerFile = 100
+
 // maxPublicKeyLen cobre a maior chave pública prevista: a híbrida, de cerca de 2 KB.
 const maxPublicKeyLen = 4096
 
@@ -65,6 +69,10 @@ var (
 	// ErrInvalidPublicKey: o texto não é uma chave pública do age válida. Vale para
 	// chave X25519 (age1…) e híbrida (age1pq1…). Não ecoa o texto.
 	ErrInvalidPublicKey = errors.New("a chave informada não é uma chave pública do age (age1…)")
+	// ErrNoPublicKeys: o arquivo não tem nenhuma chave pública (só vazio ou comentários).
+	ErrNoPublicKeys = errors.New("o arquivo não tem chaves públicas")
+	// ErrTooManyKeys: o arquivo tem mais chaves do que MaxPublicKeysPerFile.
+	ErrTooManyKeys = errors.New("o arquivo tem chaves públicas demais")
 )
 
 // ValidPublicKey confere se pub é uma chave pública do age de verdade, usando o
@@ -158,6 +166,49 @@ func WriteFile(dst string, file *memguard.LockedBuffer) error {
 func WriteSecretFile(dst string, secret []byte) error {
 	return service.WriteNew(dst, func(w io.Writer) error {
 		_, err := w.Write(secret)
+		return err
+	})
+}
+
+// ParsePublicKeyFile lê um arquivo de destinatários: uma chave pública por linha,
+// com linhas em branco e comentários (começando com #) ignorados. É o mesmo formato
+// que o age aceita para destinatários.
+//
+// Regra: uma linha que não é chave pública recusa o arquivo inteiro. Assim o
+// usuário não importa só parte dele sem saber. O erro não ecoa a linha.
+//
+// As chaves públicas não são segredo, então aqui não há memória protegida.
+func ParsePublicKeyFile(content []byte) ([]string, error) {
+	var out []string
+	for _, raw := range bytes.Split(content, []byte("\n")) {
+		line := strings.TrimSpace(string(raw))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if err := ValidPublicKey(line); err != nil {
+			return nil, err
+		}
+		if len(out) == MaxPublicKeysPerFile {
+			return nil, ErrTooManyKeys
+		}
+		out = append(out, line)
+	}
+	if len(out) == 0 {
+		return nil, ErrNoPublicKeys
+	}
+	return out, nil
+}
+
+// WritePublicFile grava uma chave pública em um arquivo novo, no formato de
+// destinatários: um comentário com o rótulo e a chave em uma linha. Não sobrescreve.
+//
+// A chave é validada antes; o rótulo vem de keystore.Clean (sem caracteres de controle).
+func WritePublicFile(dst, label, pub string) error {
+	if err := ValidPublicKey(pub); err != nil {
+		return err
+	}
+	return service.WriteNew(dst, func(w io.Writer) error {
+		_, err := io.WriteString(w, "# "+label+"\n"+pub+"\n")
 		return err
 	})
 }

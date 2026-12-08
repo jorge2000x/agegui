@@ -276,6 +276,10 @@ func (b *bridge) startKeyOperation(op string) {
 		b.importKey()
 	case "export-key":
 		b.exportKey()
+	case "import-contacts":
+		b.importContacts()
+	case "export-public":
+		b.exportPublic()
 	case "add-contact":
 		b.contactChange(true)
 	case "remove-contact":
@@ -664,6 +668,71 @@ func (b *bridge) exportKey() {
 	})
 }
 
+// importContacts lê um arquivo de destinatários (uma chave pública por linha) e
+// registra cada chave como contato. Um arquivo de uma chave usa o nome do arquivo
+// como rótulo; com várias, numera.
+//
+// Erro de leitura vazia vira ErrNoPublicKeys, porque ReadKeyFile foi escrito para
+// arquivos de chave privada e a mensagem dele não serve aqui.
+func (b *bridge) importContacts() {
+	path, err := toLocalPath(b.props.Value(keyImportFile).ToString())
+	if err != nil || path == "" {
+		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo com as chaves públicas."))
+		return
+	}
+	b.runAsync(func() (outcome, error) {
+		content, _, err := keys.ReadKeyFile(path)
+		if errors.Is(err, keys.ErrInvalidKey) {
+			return outcome{}, keys.ErrNoPublicKeys
+		}
+		if err != nil {
+			return outcome{}, err
+		}
+		defer content.Destroy()
+
+		pubs, err := keys.ParsePublicKeyFile(content.Bytes())
+		if err != nil {
+			return outcome{}, err
+		}
+		if b.store == nil {
+			return outcome{}, errNoStore
+		}
+		base := filepath.Base(path)
+		for i, pub := range pubs {
+			label := base
+			if len(pubs) > 1 {
+				label = fmt.Sprintf("%s %d", base, i+1)
+			}
+			if err := b.store.AddContact(pub, keystore.Clean(label)); err != nil {
+				return outcome{}, err
+			}
+		}
+		return outcome{msg: fmt.Sprintf("%d contato(s) importado(s).", len(pubs))}, nil
+	})
+}
+
+// exportPublic grava a chave pública (de um contato ou da própria chave) em um
+// arquivo novo, no formato de destinatários. A chave pública não é segredo, então
+// não passa por memória protegida.
+func (b *bridge) exportPublic() {
+	pub := strings.TrimSpace(b.props.Value(keyContactPub).ToString())
+	label := keystore.Clean(b.props.Value(keyLabel).ToString())
+	dst, err := toLocalPath(b.props.Value(keyExportFile).ToString())
+	if err != nil || dst == "" {
+		b.setStatus(false, "error", pathMessage(err, "Escolha onde salvar a chave pública."))
+		return
+	}
+	b.runAsync(func() (outcome, error) {
+		if err := keys.WritePublicFile(dst, label, pub); err != nil {
+			if errors.Is(err, service.ErrExists) {
+				return outcome{}, errKeyFileExists
+			}
+			return outcome{}, err
+		}
+		return outcome{msg: "Chave pública exportada para " + filepath.Base(dst) + "."}, nil
+	})
+}
+
 // contactChange adiciona ou remove um contato (chave pública de outra pessoa).
 // Operação curta e sem segredo: roda na thread principal, sem goroutine.
 // A validação da chave pública fica em keystore (keys.ValidPublicKey).
@@ -831,6 +900,8 @@ func describe(err error) string {
 		errors.Is(err, keychain.ErrTimedOut),
 		errors.Is(err, errKeyMismatch),
 		errors.Is(err, errImportCount),
+		errors.Is(err, keys.ErrNoPublicKeys),
+		errors.Is(err, keys.ErrTooManyKeys),
 		errors.Is(err, errNoStore),
 		errors.Is(err, keystore.ErrCorrupt),
 		errors.Is(err, keys.ErrInvalidPublicKey),

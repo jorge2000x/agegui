@@ -751,6 +751,10 @@ Kirigami.ApplicationWindow {
                 visible: false
             }
 
+            // Chave escolhida no menu de um item, usada pelos diálogos de exportação.
+            property string pendingPub: ""
+            property string pendingLabel: ""
+
             function copyKey(pub) {
                 clipHelper.text = pub;
                 clipHelper.selectAll();
@@ -837,19 +841,36 @@ Kirigami.ApplicationWindow {
                                     }
                                 }
                                 ToolButton {
-                                    icon.name: "edit-copy"
-                                    text: "Copiar chave pública"
+                                    icon.name: "application-menu"
+                                    text: "Mais ações"
                                     display: AbstractButton.IconOnly
-                                    onClicked: keysPageRoot.copyKey(modelData.pub)
-                                }
-                                ToolButton {
-                                    icon.name: "document-export"
-                                    text: "Exportar chave privada"
-                                    display: AbstractButton.IconOnly
-                                    enabled: !window.busy
-                                    onClicked: {
-                                        exportConfirmDialog.pendingPub = modelData.pub;
-                                        exportConfirmDialog.open();
+                                    onClicked: ownMenu.popup()
+
+                                    Menu {
+                                        id: ownMenu
+                                        MenuItem {
+                                            text: "Copiar chave pública"
+                                            icon.name: "edit-copy"
+                                            onTriggered: keysPageRoot.copyKey(modelData.pub)
+                                        }
+                                        MenuItem {
+                                            text: "Exportar chave pública…"
+                                            icon.name: "document-export"
+                                            onTriggered: {
+                                                keysPageRoot.pendingPub = modelData.pub;
+                                                keysPageRoot.pendingLabel = modelData.label;
+                                                exportPubFileDialog.open();
+                                            }
+                                        }
+                                        MenuItem {
+                                            text: "Exportar chave privada…"
+                                            icon.name: "document-export"
+                                            enabled: !window.busy
+                                            onTriggered: {
+                                                exportConfirmDialog.pendingPub = modelData.pub;
+                                                exportConfirmDialog.open();
+                                            }
+                                        }
                                     }
                                 }
                                 ToolButton {
@@ -899,6 +920,12 @@ Kirigami.ApplicationWindow {
                                     icon.name: "list-add"
                                     enabled: !window.busy
                                     onTriggered: addContactDialog.open()
+                                },
+                                Kirigami.Action {
+                                    text: "Importar arquivo…"
+                                    icon.name: "document-open"
+                                    enabled: !window.busy
+                                    onTriggered: importContactsDialog.open()
                                 }
                             ]
                         }
@@ -929,10 +956,28 @@ Kirigami.ApplicationWindow {
                                     }
                                 }
                                 ToolButton {
-                                    icon.name: "edit-copy"
-                                    text: "Copiar chave pública"
+                                    icon.name: "application-menu"
+                                    text: "Mais ações"
                                     display: AbstractButton.IconOnly
-                                    onClicked: keysPageRoot.copyKey(modelData.pub)
+                                    onClicked: contactMenu.popup()
+
+                                    Menu {
+                                        id: contactMenu
+                                        MenuItem {
+                                            text: "Copiar chave pública"
+                                            icon.name: "edit-copy"
+                                            onTriggered: keysPageRoot.copyKey(modelData.pub)
+                                        }
+                                        MenuItem {
+                                            text: "Exportar chave pública…"
+                                            icon.name: "document-export"
+                                            onTriggered: {
+                                                keysPageRoot.pendingPub = modelData.pub;
+                                                keysPageRoot.pendingLabel = modelData.label;
+                                                exportPubFileDialog.open();
+                                            }
+                                        }
+                                    }
                                 }
                                 ToolButton {
                                     icon.name: "edit-delete"
@@ -1022,6 +1067,28 @@ Kirigami.ApplicationWindow {
                     bridge.run = "add-contact";
                     contactLabelField.clear();
                     contactPubField.clear();
+                }
+            }
+
+            FileDialog {
+                id: exportPubFileDialog
+                title: "Salvar a chave pública como"
+                fileMode: FileDialog.SaveFile
+                onAccepted: {
+                    bridge.contactPub = keysPageRoot.pendingPub;
+                    bridge.label = keysPageRoot.pendingLabel;
+                    bridge.exportFile = String(selectedFile);
+                    bridge.run = "export-public";
+                }
+            }
+
+            FileDialog {
+                id: importContactsDialog
+                title: "Escolha o arquivo de chaves públicas"
+                fileMode: FileDialog.OpenFile
+                onAccepted: {
+                    bridge.importFile = String(selectedFile);
+                    bridge.run = "import-contacts";
                 }
             }
 
