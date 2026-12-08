@@ -694,320 +694,287 @@ Kirigami.ApplicationWindow {
     Component {
         id: keysPage
 
-        Kirigami.ScrollablePage {
+        Kirigami.Page {
             id: keysPageRoot
             objectName: "keys"
             title: "Chaves"
+            padding: 0
 
-            Item {
-                implicitHeight: keysCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+            // Área de transferência: a chave pública copiada passa por este campo oculto.
+            // Só recebe chaves públicas.
+            TextEdit {
+                id: clipHelper
+                visible: false
+            }
+
+            function copyKey(pub) {
+                clipHelper.text = pub;
+                clipHelper.selectAll();
+                clipHelper.copy();
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                Kirigami.InlineMessage {
+                    Layout.fillWidth: true
+                    Layout.margins: Kirigami.Units.smallSpacing
+                    visible: window.message.length > 0
+                    text: window.message
+                    type: window.opState === "error"
+                          ? Kirigami.MessageType.Error
+                          : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
+                }
+
+                TabBar {
+                    id: keysTabs
+                    Layout.fillWidth: true
+
+                    TabButton { text: "Minhas chaves" }
+                    TabButton { text: "Contatos" }
+                }
+
+                StackLayout {
+                    currentIndex: keysTabs.currentIndex
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    // ----- Minhas chaves privadas (no keychain) -----
+                    ListView {
+                        id: ownList
+                        clip: true
+                        model: window.keysIndex.private
+
+                        header: Kirigami.InlineViewHeader {
+                            width: ownList.width
+                            text: "Minhas chaves privadas"
+                            actions: [
+                                Kirigami.Action {
+                                    text: "Gerar…"
+                                    icon.name: "list-add"
+                                    enabled: !window.busy
+                                    onTriggered: generateDialog.open()
+                                },
+                                Kirigami.Action {
+                                    text: "Importar…"
+                                    icon.name: "document-open"
+                                    enabled: !window.busy
+                                    onTriggered: importKeyDialog.open()
+                                }
+                            ]
+                        }
+
+                        delegate: ItemDelegate {
+                            width: ownList.width
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font.bold: true
+                                        text: modelData.label
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideMiddle
+                                        font.family: "monospace"
+                                        opacity: 0.7
+                                        text: modelData.pub
+                                    }
+                                }
+                                ToolButton {
+                                    icon.name: "edit-copy"
+                                    text: "Copiar chave pública"
+                                    display: AbstractButton.IconOnly
+                                    onClicked: keysPageRoot.copyKey(modelData.pub)
+                                }
+                                ToolButton {
+                                    icon.name: "edit-delete"
+                                    text: "Excluir do keychain"
+                                    display: AbstractButton.IconOnly
+                                    enabled: !window.busy
+                                    onClicked: {
+                                        deleteKeyDialog.pendingPub = modelData.pub;
+                                        deleteKeyDialog.open();
+                                    }
+                                }
+                            }
+                        }
+
+                        Kirigami.PlaceholderMessage {
+                            anchors.centerIn: parent
+                            width: parent.width - Kirigami.Units.largeSpacing * 2
+                            visible: ownList.count === 0
+                            icon.name: "dialog-password"
+                            text: "Nenhuma chave privada"
+                            helpfulAction: Kirigami.Action {
+                                text: "Gerar chave"
+                                icon.name: "list-add"
+                                onTriggered: generateDialog.open()
+                            }
+                        }
+                    }
+
+                    // ----- Contatos: chaves públicas de outras pessoas -----
+                    ListView {
+                        id: contactList
+                        clip: true
+                        model: window.keysIndex.contacts
+
+                        header: Kirigami.InlineViewHeader {
+                            width: contactList.width
+                            text: "Contatos"
+                            actions: [
+                                Kirigami.Action {
+                                    text: "Adicionar…"
+                                    icon.name: "list-add"
+                                    enabled: !window.busy
+                                    onTriggered: addContactDialog.open()
+                                }
+                            ]
+                        }
+
+                        delegate: ItemDelegate {
+                            width: contactList.width
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font.bold: true
+                                        text: modelData.label
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideMiddle
+                                        font.family: "monospace"
+                                        opacity: 0.7
+                                        text: modelData.pub
+                                    }
+                                }
+                                ToolButton {
+                                    icon.name: "edit-copy"
+                                    text: "Copiar chave pública"
+                                    display: AbstractButton.IconOnly
+                                    onClicked: keysPageRoot.copyKey(modelData.pub)
+                                }
+                                ToolButton {
+                                    icon.name: "edit-delete"
+                                    text: "Remover contato"
+                                    display: AbstractButton.IconOnly
+                                    enabled: !window.busy
+                                    onClicked: {
+                                        bridge.contactPub = modelData.pub;
+                                        bridge.run = "remove-contact";
+                                    }
+                                }
+                            }
+                        }
+
+                        Kirigami.PlaceholderMessage {
+                            anchors.centerIn: parent
+                            width: parent.width - Kirigami.Units.largeSpacing * 2
+                            visible: contactList.count === 0
+                            icon.name: "system-users"
+                            text: "Nenhum contato"
+                            helpfulAction: Kirigami.Action {
+                                text: "Adicionar contato"
+                                icon.name: "list-add"
+                                onTriggered: addContactDialog.open()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ----- Diálogos: entrada de texto e confirmação -----
+
+            Kirigami.PromptDialog {
+                id: generateDialog
+                title: "Gerar chave privada"
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
 
                 ColumnLayout {
-                    id: keysCol
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.top
-                    anchors.topMargin: Kirigami.Units.largeSpacing
-                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 32)
-                    spacing: Kirigami.Units.largeSpacing
-
-                    Kirigami.InlineMessage {
+                    spacing: Kirigami.Units.smallSpacing
+                    TextField {
+                        id: genLabelField
                         Layout.fillWidth: true
-                        visible: true
-                        type: Kirigami.MessageType.Information
-                        text: "A chave privada é um segredo. Guarde-a em local seguro: sem ela, os arquivos cifrados para esta chave não podem ser abertos."
+                        maximumLength: 64
+                        placeholderText: "Rótulo (ex.: Notebook)"
                     }
-
-                    Kirigami.FormLayout {
+                    ComboBox {
+                        id: genKindBox
                         Layout.fillWidth: true
-
-                        // Tipo. Radio, porque é uma escolha exclusiva. A híbrida é o padrão.
-                        ButtonGroup { id: kindGroup }
-
-                        ColumnLayout {
-                            Kirigami.FormData.label: "Tipo:"
-                            spacing: Kirigami.Units.smallSpacing
-
-                            RadioButton {
-                                id: hybridRadio
-                                text: "&Híbrida (pós-quântica, recomendada)"
-                                checked: true
-                                enabled: !window.busy
-                                ButtonGroup.group: kindGroup
-                                onToggled: { if (checked) bridge.kind = "hybrid"; }
-                            }
-                            RadioButton {
-                                id: classicRadio
-                                text: "&Clássica (compatível com age antigo)"
-                                enabled: !window.busy
-                                ButtonGroup.group: kindGroup
-                                onToggled: { if (checked) bridge.kind = "classic"; }
-                            }
-                        }
-
-                        // Só aparece com a clássica escolhida: ela não resiste a um computador quântico.
-                        Kirigami.InlineMessage {
-                            Layout.fillWidth: true
-                            visible: classicRadio.checked
-                            type: Kirigami.MessageType.Warning
-                            text: "Chaves clássicas não resistem a um computador quântico futuro. Use só se o destinatário não puder usar a híbrida."
-                        }
+                        model: ["Híbrida (pós-quântica, recomendada)", "Clássica (compatível com age antigo)"]
+                        currentIndex: 0
                     }
+                }
+                onAccepted: {
+                    bridge.kind = genKindBox.currentIndex === 0 ? "hybrid" : "classic";
+                    bridge.label = genLabelField.text.trim();
+                    bridge.run = "keygen-keychain";
+                    genLabelField.clear();
+                }
+            }
 
-                    Kirigami.FormLayout {
-                        Layout.fillWidth: true
-                        TextField {
-                            id: labelField
-                            Kirigami.FormData.label: "Rótulo:"
-                            Layout.fillWidth: true
-                            maximumLength: 64
-                            enabled: !window.busy
-                            placeholderText: "ex.: Notebook de trabalho"
-                        }
-                    }
+            Kirigami.PromptDialog {
+                id: addContactDialog
+                title: "Adicionar contato"
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
-
-                        Button {
-                            text: "Gerar no &keychain"
-                            icon.name: "dialog-password"
-                            enabled: !window.busy
-                            onClicked: {
-                                bridge.label = labelField.text.trim();
-                                bridge.run = "keygen-keychain";
-                            }
-                        }
-                        Button {
-                            text: "&Importar chave privada…"
-                            icon.name: "document-open"
-                            enabled: !window.busy
-                            onClicked: importKeyDialog.open()
-                        }
-                        Button {
-                            text: "Gerar e salvar em &arquivo…"
-                            icon.name: "document-save"
-                            enabled: !window.busy
-                            onClicked: keyFileDialog.open()
-                        }
-                        BusyIndicator {
-                            running: window.busy
-                            visible: window.busy
-                            implicitHeight: Kirigami.Units.iconSizes.medium
-                            implicitWidth: implicitHeight
-                        }
-                    }
-
-                    Kirigami.Heading {
-                        level: 3
-                        text: "Última chave gerada"
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
-
-                        // Só leitura: a chave pública é gerada pelo Go e copiada daqui. A privada
-                        // nunca chega a esta tela.
-                        TextField {
-                            id: pubField
-                            Layout.fillWidth: true
-                            readOnly: true
-                            font.family: "monospace"
-                            text: bridge.publicKey ? String(bridge.publicKey) : ""
-                            placeholderText: "aparece aqui depois de criar a chave"
-                        }
-                        Button {
-                            text: "&Copiar"
-                            icon.name: "edit-copy"
-                            enabled: pubField.text.length > 0
-                            onClicked: {
-                                pubField.selectAll();
-                                pubField.copy();
-                                pubField.deselect();
-                            }
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        opacity: 0.7
-                        text: "A chave pública pode ser compartilhada: é com ela que outra pessoa cifra arquivos para você."
-                    }
-
-                    Kirigami.Separator { Layout.fillWidth: true }
-
-                    Kirigami.Heading {
-                        level: 3
-                        text: "Minhas chaves privadas (no keychain)"
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        opacity: 0.7
-                        text: "Chaves geradas ou importadas por este app. Só a pública e o rótulo aparecem aqui; a privada fica no keychain."
-                    }
-
-                    Label {
-                        visible: window.keysIndex.private.length === 0
-                        opacity: 0.6
-                        text: "Nenhuma chave privada no keychain ainda."
-                    }
-
-                    Repeater {
-                        model: window.keysIndex.private
-                        delegate: RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Kirigami.Units.smallSpacing
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-                                Label {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    font.bold: true
-                                    text: modelData.label
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideMiddle
-                                    font.family: "monospace"
-                                    opacity: 0.7
-                                    text: modelData.pub
-                                }
-                            }
-                            Button {
-                                text: "&Excluir"
-                                icon.name: "edit-delete"
-                                enabled: !window.busy
-                                onClicked: {
-                                    deleteKeyDialog.pendingPub = modelData.pub;
-                                    deleteKeyDialog.open();
-                                }
-                            }
-                        }
-                    }
-
-                    Kirigami.Separator { Layout.fillWidth: true }
-
-                    Kirigami.Heading {
-                        level: 3
-                        text: "Contatos (chaves públicas de outras pessoas)"
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        opacity: 0.7
-                        text: "Escolha um contato na tela de cifragem para incluí-lo como destinatário."
-                    }
-
-                    Label {
-                        visible: window.keysIndex.contacts.length === 0
-                        opacity: 0.6
-                        text: "Nenhum contato ainda."
-                    }
-
-                    Repeater {
-                        model: window.keysIndex.contacts
-                        delegate: RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Kirigami.Units.smallSpacing
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-                                Label {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    font.bold: true
-                                    text: modelData.label
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideMiddle
-                                    font.family: "monospace"
-                                    opacity: 0.7
-                                    text: modelData.pub
-                                }
-                            }
-                            Button {
-                                text: "&Remover"
-                                icon.name: "edit-delete"
-                                enabled: !window.busy
-                                onClicked: {
-                                    bridge.contactPub = modelData.pub;
-                                    bridge.run = "remove-contact";
-                                }
-                            }
-                        }
-                    }
-
+                ColumnLayout {
+                    spacing: Kirigami.Units.smallSpacing
                     TextField {
                         id: contactLabelField
                         Layout.fillWidth: true
                         maximumLength: 64
-                        enabled: !window.busy
-                        placeholderText: "rótulo (ex.: Maria)"
+                        placeholderText: "Nome (ex.: Maria)"
                     }
-
                     TextField {
                         id: contactPubField
                         Layout.fillWidth: true
-                        enabled: !window.busy
                         font.family: "monospace"
-                        placeholderText: "age1… (chave pública do contato)"
+                        placeholderText: "age1… (chave pública)"
                     }
+                }
+                onAccepted: {
+                    bridge.label = contactLabelField.text.trim();
+                    bridge.contactPub = contactPubField.text.trim();
+                    bridge.run = "add-contact";
+                    contactLabelField.clear();
+                    contactPubField.clear();
+                }
+            }
 
-                    Button {
-                        text: "&Adicionar contato"
-                        icon.name: "list-add"
-                        enabled: !window.busy && contactPubField.text.trim().startsWith("age1")
-                        onClicked: {
-                            bridge.label = contactLabelField.text.trim();
-                            bridge.contactPub = contactPubField.text.trim();
-                            bridge.run = "add-contact";
-                            contactPubField.clear();
-                            contactLabelField.clear();
-                        }
-                    }
+            Kirigami.PromptDialog {
+                id: deleteKeyDialog
+                property string pendingPub: ""
+                title: "Excluir chave do keychain?"
+                subtitle: "Sem a chave privada, os arquivos cifrados para ela não podem ser abertos. Não tem volta."
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: {
+                    bridge.keychainPub = pendingPub;
+                    bridge.run = "delete-keychain";
+                    pendingPub = "";
+                }
+            }
 
-                    MessageDialog {
-                        id: deleteKeyDialog
-                        property string pendingPub: ""
-                        title: "Excluir chave do keychain?"
-                        text: "A chave privada guardada no keychain será apagada. Sem ela, os arquivos cifrados para esta chave não podem ser abertos. Essa ação não pode ser desfeita."
-                        buttons: MessageDialog.Ok | MessageDialog.Cancel
-                        onAccepted: {
-                            bridge.keychainPub = pendingPub;
-                            bridge.run = "delete-keychain";
-                            pendingPub = "";
-                        }
-                    }
-
-                    // Arquivo de chave privada a importar. Ao confirmar, a importação começa.
-                    FileDialog {
-                        id: importKeyDialog
-                        title: "Escolha o arquivo da chave privada"
-                        fileMode: FileDialog.OpenFile
-                        onAccepted: {
-                            bridge.label = labelField.text.trim();
-                            bridge.importFile = String(selectedFile);
-                            bridge.run = "import-key";
-                        }
-                    }
-
-                    Kirigami.InlineMessage {
-                        Layout.fillWidth: true
-                        visible: window.message.length > 0
-                        text: window.message
-                        type: window.opState === "error"
-                              ? Kirigami.MessageType.Error
-                              : (window.opState === "ok" ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information)
-                    }
+            // O nome da chave importada é o nome do arquivo. Ao confirmar, a importação começa.
+            FileDialog {
+                id: importKeyDialog
+                title: "Escolha o arquivo da chave privada"
+                fileMode: FileDialog.OpenFile
+                onAccepted: {
+                    bridge.label = window.baseName(selectedFile);
+                    bridge.importFile = String(selectedFile);
+                    bridge.run = "import-key";
                 }
             }
         }
