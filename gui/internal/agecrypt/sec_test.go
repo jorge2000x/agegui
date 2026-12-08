@@ -33,7 +33,7 @@ func secEncryptLowCost(t *testing.T, password string, plain []byte) []byte {
 	return out.Bytes()
 }
 
-func secPass(s string) *memguard.LockedBuffer {
+func secLocked(s string) *memguard.LockedBuffer {
 	return memguard.NewBufferFromBytes([]byte(s))
 }
 
@@ -55,7 +55,7 @@ func TestSecScryptWorkFactorAboveCeilingRefusedFast(t *testing.T) {
 	sp := start + bytes.LastIndexByte(ct[start:end], ' ')
 	tampered := append(append(append([]byte{}, ct[:sp+1]...), []byte("23")...), ct[end:]...)
 
-	pass := secPass(pw)
+	pass := secLocked(pw)
 	defer pass.Destroy()
 	var out bytes.Buffer
 	t0 := time.Now()
@@ -96,7 +96,7 @@ func TestSecDecryptFailuresAreIndistinguishable(t *testing.T) {
 
 	var msgs []string
 	for name, c := range cases {
-		p := secPass(c.pass)
+		p := secLocked(c.pass)
 		var out bytes.Buffer
 		err := DecryptStream(&out, bytes.NewReader(c.data), p)
 		p.Destroy()
