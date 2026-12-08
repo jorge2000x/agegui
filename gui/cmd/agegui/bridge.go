@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
 	"github.com/jorge2000x/agegui/gui/internal/keychain"
 	"github.com/jorge2000x/agegui/gui/internal/keys"
+	"github.com/jorge2000x/agegui/gui/internal/keystore"
 	"github.com/jorge2000x/agegui/gui/internal/service"
 )
 
@@ -58,10 +60,14 @@ const (
 	keyKind        = "kind"        // "hybrid" ou "classic"
 	keyKeyFile     = "keyFile"     // URL do destino ao gerar chave em arquivo
 	keyInspectSrc  = "inspectSrc"  // URL do arquivo a inspecionar
+	keyLabel       = "label"       // rótulo digitado para uma chave ou contato
+	keyContactPub  = "contactPub"  // chave pública de contato a adicionar ou remover
+	keyImportFile  = "importFile"  // URL do arquivo de chave privada a importar
 
 	// Saídas para a tela.
 	keyPublicKey     = "publicKey"     // chave pública gerada (pode ser mostrada)
 	keyInspectResult = "inspectResult" // resumo do cabeçalho (só contagens)
+	keyKeysJSON      = "keysJson"      // índice JSON: chaves privadas e contatos (sem segredos)
 )
 
 // errNotLocal é devolvido para URLs que não apontam para arquivo local.
@@ -70,6 +76,12 @@ var errNotLocal = errors.New("apenas arquivos locais são suportados")
 // errKeyFileExists: o destino de uma chave nova já existe. Mensagem própria,
 // porque a dica de "Sobrescrever" não se aplica a chaves (não sobrescrevemos).
 var errKeyFileExists = errors.New("o arquivo já existe; escolha outro nome para a chave")
+
+// errImportCount: o arquivo importado não tem exatamente uma chave privada.
+var errImportCount = errors.New("o arquivo precisa ter exatamente uma chave privada")
+
+// errNoStore: o índice de chaves não pôde ser aberto (pasta de configuração).
+var errNoStore = errors.New("não consegui abrir o índice de chaves (pasta de configuração)")
 
 // bridge liga a tela QML ao código Go.
 //
@@ -89,6 +101,7 @@ var errKeyFileExists = errors.New("o arquivo já existe; escolha outro nome para
 type bridge struct {
 	props *qml.QQmlPropertyMap
 	busy  bool
+	store *keystore.Store // índice das chaves do usuário e dos contatos; nil se não abriu
 }
 
 // newBridge cria a ponte e publica o estado inicial.
@@ -99,8 +112,11 @@ type bridge struct {
 //
 // Por que "hybrid" como tipo padrão: decisão do projeto. Ver keys.Hybrid.
 func newBridge() *bridge {
-	b := &bridge{props: qml.NewQQmlPropertyMap()}
+	b := &bridge{props: qml.NewQQmlPropertyMap(), store: openStore()}
 	b.setStatus(false, "idle", "")
+	b.props.Insert(keyLabel, qt.NewQVariant14(""))
+	b.props.Insert(keyContactPub, qt.NewQVariant14(""))
+	b.props.Insert(keyImportFile, qt.NewQVariant14(""))
 	b.props.Insert(keyOp, qt.NewQVariant14("encrypt"))
 	b.props.Insert(keyOverwrite, qt.NewQVariant8(false))
 	b.props.Insert(keyArmored, qt.NewQVariant8(false))
@@ -113,6 +129,7 @@ func newBridge() *bridge {
 	b.props.Insert(keyInspectSrc, qt.NewQVariant14(""))
 	b.props.Insert(keyPublicKey, qt.NewQVariant14(""))
 	b.props.Insert(keyInspectResult, qt.NewQVariant14(""))
+	b.publishKeys()
 	b.props.OnValueChanged(b.onValueChanged)
 	return b
 }
@@ -254,6 +271,12 @@ func (b *bridge) startKeyOperation(op string) {
 		b.decryptKeys()
 	case "delete-keychain":
 		b.deleteKeychain()
+	case "import-key":
+		b.importKey()
+	case "add-contact":
+		b.contactChange(true)
+	case "remove-contact":
+		b.contactChange(false)
 	case "inspect":
 		b.inspect()
 	default:
@@ -276,6 +299,9 @@ func (b *bridge) runAsync(work func() (outcome, error)) {
 		o, err := work()
 		mainthread.Wait(func() {
 			b.busy = false
+			// O índice pode ter mudado mesmo quando a operação falhou no meio
+			// (chave guardada, mas registro falhou). Por isso sempre relê.
+			b.publishKeys()
 			if err != nil {
 				b.setStatus(false, "error", describe(err))
 				return
@@ -323,6 +349,7 @@ func (b *bridge) keygen(toKeychain bool) {
 		b.setStatus(false, "error", "Escolha o tipo de chave.")
 		return
 	}
+	label := keystore.Clean(b.props.Value(keyLabel).ToString())
 	var dst string
 	if !toKeychain {
 		dst, err = toLocalPath(b.props.Value(keyKeyFile).ToString())
@@ -343,6 +370,12 @@ func (b *bridge) keygen(toKeychain bool) {
 			ctx, cancel := keychainContext()
 			defer cancel()
 			if err := keychain.Save(ctx, pub, file.Bytes()); err != nil {
+				return outcome{}, err
+			}
+			if b.store == nil {
+				return outcome{}, errNoStore
+			}
+			if err := b.store.AddPrivate(pub, label); err != nil {
 				return outcome{}, err
 			}
 			return outcome{
@@ -462,6 +495,14 @@ func (b *bridge) deleteKeychain() {
 		if err := keychain.Delete(ctx, pub); err != nil {
 			return outcome{}, err
 		}
+		// Sai da lista mesmo sem confirmação do keychain. Trade-off: se o item
+		// bloqueado sobreviver, ele some da tela; o keychain continua com ele.
+		if b.store == nil {
+			return outcome{}, errNoStore
+		}
+		if err := b.store.RemovePrivate(pub); err != nil {
+			return outcome{}, err
+		}
 		return outcome{msg: "Pedido de remoção enviado ao keychain; não consegui confirmar que a chave foi apagada. Um arquivo de chave no disco não é alterado."}, nil
 	})
 }
@@ -495,6 +536,112 @@ func loadIdentities(path, pub string) ([]age.Identity, bool, error) {
 		return nil
 	})
 	return ids, false, err
+}
+
+// openStore abre o índice no caminho padrão. Se não der (sem pasta de configuração),
+// devolve nil e as operações de chave avisam o usuário em vez de falhar em silêncio.
+func openStore() *keystore.Store {
+	path, err := keystore.DefaultPath()
+	if err != nil {
+		return nil
+	}
+	return keystore.Open(path)
+}
+
+// publishKeys copia o índice (chaves privadas e contatos) para o QML, como JSON.
+// Só traz chaves públicas e rótulos; nada de segredo entra aqui.
+//
+// Por que sempre listas não nulas: JSON de slice nil vira null, e o QML precisaria
+// tratar isso em todo lugar. Uma lista vazia é sempre []. Só roda na thread principal.
+func (b *bridge) publishKeys() {
+	out := `{"private":[],"contacts":[]}`
+	if b.store != nil {
+		if idx, err := b.store.List(); err == nil {
+			if idx.Private == nil {
+				idx.Private = []keystore.Entry{}
+			}
+			if idx.Contacts == nil {
+				idx.Contacts = []keystore.Entry{}
+			}
+			if data, merr := json.Marshal(idx); merr == nil {
+				out = string(data)
+			}
+		}
+	}
+	b.props.Insert(keyKeysJSON, qt.NewQVariant14(out))
+}
+
+// importKey importa um arquivo de chave privada para o keychain e registra no índice.
+//
+// Regras: o arquivo precisa ter exatamente uma identidade. A chave pública vem da
+// própria chave (PublicKeys), nunca de um comentário do arquivo. O conteúdo vai
+// para o keychain direto da memória protegida, e o buffer é destruído ao final.
+func (b *bridge) importKey() {
+	label := keystore.Clean(b.props.Value(keyLabel).ToString())
+	path, err := toLocalPath(b.props.Value(keyImportFile).ToString())
+	if err != nil || path == "" {
+		b.setStatus(false, "error", pathMessage(err, "Escolha o arquivo da chave privada."))
+		return
+	}
+	b.runAsync(func() (outcome, error) {
+		content, _, err := keys.ReadKeyFile(path)
+		if err != nil {
+			return outcome{}, err
+		}
+		defer content.Destroy()
+
+		ids, err := keys.ParseIdentityContent(content.Bytes())
+		if err != nil {
+			return outcome{}, err
+		}
+		if len(ids) != 1 {
+			return outcome{}, errImportCount
+		}
+		pubs, err := keys.PublicKeys(ids)
+		if err != nil {
+			return outcome{}, err
+		}
+		pub := pubs[0]
+
+		ctx, cancel := keychainContext()
+		defer cancel()
+		if err := keychain.Save(ctx, pub, content.Bytes()); err != nil {
+			return outcome{}, err
+		}
+		if b.store == nil {
+			return outcome{}, errNoStore
+		}
+		if err := b.store.AddPrivate(pub, label); err != nil {
+			return outcome{}, err
+		}
+		return outcome{msg: "Chave importada e guardada no keychain.", publicKey: pub}, nil
+	})
+}
+
+// contactChange adiciona ou remove um contato (chave pública de outra pessoa).
+// Operação curta e sem segredo: roda na thread principal, sem goroutine.
+// A validação da chave pública fica em keystore (keys.ValidPublicKey).
+func (b *bridge) contactChange(add bool) {
+	pub := strings.TrimSpace(b.props.Value(keyContactPub).ToString())
+	label := keystore.Clean(b.props.Value(keyLabel).ToString())
+	if b.store == nil {
+		b.setStatus(false, "error", errNoStore.Error())
+		return
+	}
+	var err error
+	msg := "Contato removido."
+	if add {
+		err = b.store.AddContact(pub, label)
+		msg = "Contato adicionado."
+	} else {
+		err = b.store.RemoveContact(pub)
+	}
+	b.publishKeys()
+	if err != nil {
+		b.setStatus(false, "error", describe(err))
+		return
+	}
+	b.setStatus(false, "ok", msg)
 }
 
 // keychainContext dá prazo às operações do keychain. Dois minutos cobrem o tempo
@@ -637,6 +784,10 @@ func describe(err error) string {
 		errors.Is(err, keychain.ErrEmptySecret),
 		errors.Is(err, keychain.ErrTimedOut),
 		errors.Is(err, errKeyMismatch),
+		errors.Is(err, errImportCount),
+		errors.Is(err, errNoStore),
+		errors.Is(err, keystore.ErrCorrupt),
+		errors.Is(err, keys.ErrInvalidPublicKey),
 		errors.Is(err, errKeyFileExists):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):
