@@ -151,10 +151,9 @@ func LoadIdentities(path string) (ids []age.Identity, loosePerms bool, err error
 		return nil, false, ErrNotRegular
 	}
 
-	buf, err := memguard.NewBuffer(MaxKeyFileSize + 1)
-	if err != nil {
-		return nil, false, fmt.Errorf("reservando memória protegida: %w", err)
-	}
+	// memguard.NewBuffer não devolve erro: em falha de alocação ele entra em pânico,
+	// e isso é o comportamento desejado (sem buffer protegido, não há operação segura).
+	buf := memguard.NewBuffer(MaxKeyFileSize + 1)
 	defer buf.Destroy()
 
 	// ReadFull devolve ErrUnexpectedEOF quando o arquivo é menor que o buffer:

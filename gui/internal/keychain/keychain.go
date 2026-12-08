@@ -18,7 +18,6 @@ package keychain
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -144,6 +143,12 @@ func Load(pub string, use func(secret []byte) error) error {
 	if err != nil {
 		return err
 	}
+	// Buffer protegido antes de iniciar o processo: se a alocação falhar, nenhum
+	// secret-tool chega a rodar. memguard.NewBuffer não devolve erro (entra em
+	// pânico em falha de alocação).
+	raw := memguard.NewBuffer(maxSecretSize + 1)
+	defer raw.Destroy()
+
 	cmd := exec.Command(t, "lookup", "service", attrService, "public-key", pub)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -152,14 +157,6 @@ func Load(pub string, use func(secret []byte) error) error {
 	if err := cmd.Start(); err != nil {
 		return ErrUnavailable
 	}
-
-	raw, err := memguard.NewBuffer(maxSecretSize + 1)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return fmt.Errorf("reservando memória protegida: %w", err)
-	}
-	defer raw.Destroy()
 
 	n, rerr := io.ReadFull(stdout, raw.Bytes())
 	if n > maxSecretSize {

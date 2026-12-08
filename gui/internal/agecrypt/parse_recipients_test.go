@@ -28,7 +28,7 @@ func TestParseRecipientsTextAcceptsPQAndCountsClassic(t *testing.T) {
 	text := "# comentário\n\n" + hyb + "\n  " + cls + "  \n"
 	// Mistura clássico com híbrido é recusada (ver o próximo teste); aqui só
 	// usamos dois do mesmo tipo.
-	_, err := ParseRecipientsText(text)
+	_, _, err := ParseRecipientsText(text)
 	if !errors.Is(err, ErrMixedRecipients) {
 		t.Fatalf("mistura deveria ser recusada, veio %v", err)
 	}
