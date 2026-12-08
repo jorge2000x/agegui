@@ -152,6 +152,16 @@ func WriteFile(dst string, file *memguard.LockedBuffer) error {
 	})
 }
 
+// WriteSecretFile grava um conteúdo de chave já validado (vindo do keychain) em dst,
+// com permissão 0600 e sem sobrescrever. Recebe o []byte do callback de keychain.Load;
+// quem chama garante que o conteúdo é uma chave válida antes.
+func WriteSecretFile(dst string, secret []byte) error {
+	return service.WriteNew(dst, func(w io.Writer) error {
+		_, err := w.Write(secret)
+		return err
+	})
+}
+
 // ReadKeyFile lê um arquivo de chave e devolve o conteúdo em memória protegida,
 // com o tamanho exato do arquivo. Também informa se o arquivo tem permissão para
 // grupo ou outros (loosePerms), para a GUI avisar, como o ssh faz.

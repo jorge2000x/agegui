@@ -63,6 +63,7 @@ const (
 	keyLabel       = "label"       // rótulo digitado para uma chave ou contato
 	keyContactPub  = "contactPub"  // chave pública de contato a adicionar ou remover
 	keyImportFile  = "importFile"  // URL do arquivo de chave privada a importar
+	keyExportFile  = "exportFile"  // URL do arquivo onde a chave privada exportada será gravada
 
 	// Saídas para a tela.
 	keyPublicKey     = "publicKey"     // chave pública gerada (pode ser mostrada)
@@ -273,6 +274,8 @@ func (b *bridge) startKeyOperation(op string) {
 		b.deleteKeychain()
 	case "import-key":
 		b.importKey()
+	case "export-key":
+		b.exportKey()
 	case "add-contact":
 		b.contactChange(true)
 	case "remove-contact":
@@ -615,6 +618,49 @@ func (b *bridge) importKey() {
 			return outcome{}, err
 		}
 		return outcome{msg: "Chave importada e guardada no keychain.", publicKey: pub}, nil
+	})
+}
+
+// exportKey grava a chave privada do keychain em um arquivo novo (0600).
+//
+// Regras: a chave é lida com keychain.Load, que entrega o conteúdo em memória
+// protegida só durante o callback. O callback confere que o conteúdo é uma chave
+// válida cuja pública é a pedida, e só então grava. Não sobrescreve arquivo existente.
+//
+// Limite: ParseIdentityContent cria strings da chave no heap do Go (ver pacote keys).
+// O arquivo exportado é uma cópia da chave, então a responsabilidade de guardá-lo é
+// do usuário; a tela avisa antes.
+func (b *bridge) exportKey() {
+	pub := strings.TrimSpace(b.props.Value(keyKeychainPub).ToString())
+	dst, err := toLocalPath(b.props.Value(keyExportFile).ToString())
+	if err != nil || dst == "" {
+		b.setStatus(false, "error", pathMessage(err, "Escolha onde salvar a chave."))
+		return
+	}
+	b.runAsync(func() (outcome, error) {
+		ctx, cancel := keychainContext()
+		defer cancel()
+		err := keychain.Load(ctx, pub, func(secret []byte) error {
+			ids, err := keys.ParseIdentityContent(secret)
+			if err != nil {
+				return err
+			}
+			derived, err := keys.PublicKeys(ids)
+			if err != nil || !containsString(derived, pub) {
+				return errKeyMismatch
+			}
+			if err := keys.WriteSecretFile(dst, secret); err != nil {
+				if errors.Is(err, service.ErrExists) {
+					return errKeyFileExists
+				}
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return outcome{}, err
+		}
+		return outcome{msg: "Chave exportada para " + filepath.Base(dst) + ". Guarde esse arquivo em local seguro."}, nil
 	})
 }
 

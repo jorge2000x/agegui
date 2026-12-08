@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import org.kde.kirigami.delegates as Delegates
 
 // Janela principal, seguindo o KDE HIG (Kirigami).
 //
@@ -542,6 +543,50 @@ Kirigami.ApplicationWindow {
                         visible: window.credential === "keys" && window.mode === "encrypt"
                     }
 
+                    // Importar uma chave pública na hora: ela entra nos contatos e na lista
+                    // de destinatários. A validação da chave é feita pelo Go.
+                    Button {
+                        text: "&Importar chave pública…"
+                        icon.name: "list-add"
+                        visible: window.credential === "keys" && window.mode === "encrypt"
+                        enabled: !window.busy
+                        onClicked: publicKeyDialog.open()
+                    }
+
+                    Kirigami.PromptDialog {
+                        id: publicKeyDialog
+                        title: "Importar chave pública"
+                        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+
+                        ColumnLayout {
+                            spacing: Kirigami.Units.smallSpacing
+                            TextField {
+                                id: publicLabelField
+                                Layout.fillWidth: true
+                                maximumLength: 64
+                                placeholderText: "Nome (ex.: Maria)"
+                            }
+                            TextField {
+                                id: publicKeyField
+                                Layout.fillWidth: true
+                                font.family: "monospace"
+                                placeholderText: "age1… (chave pública)"
+                            }
+                        }
+                        onAccepted: {
+                            const pub = publicKeyField.text.trim();
+                            bridge.label = publicLabelField.text.trim();
+                            bridge.contactPub = pub;
+                            bridge.run = "add-contact";
+                            if (pub.startsWith("age1")) {
+                                const cur = recipientsArea.text.trim();
+                                recipientsArea.text = cur.length > 0 ? cur + "\n" + pub : pub;
+                            }
+                            publicLabelField.clear();
+                            publicKeyField.clear();
+                        }
+                    }
+
                     // Contatos: escolher um acrescenta a chave pública dele à lista abaixo.
                     ComboBox {
                         id: contactCombo
@@ -765,7 +810,7 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: ItemDelegate {
+                        delegate: Delegates.RoundedItemDelegate {
                             width: ownList.width
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
@@ -791,6 +836,16 @@ Kirigami.ApplicationWindow {
                                     text: "Copiar chave pública"
                                     display: AbstractButton.IconOnly
                                     onClicked: keysPageRoot.copyKey(modelData.pub)
+                                }
+                                ToolButton {
+                                    icon.name: "document-export"
+                                    text: "Exportar chave privada"
+                                    display: AbstractButton.IconOnly
+                                    enabled: !window.busy
+                                    onClicked: {
+                                        exportConfirmDialog.pendingPub = modelData.pub;
+                                        exportConfirmDialog.open();
+                                    }
                                 }
                                 ToolButton {
                                     icon.name: "edit-delete"
@@ -838,7 +893,7 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: ItemDelegate {
+                        delegate: Delegates.RoundedItemDelegate {
                             width: contactList.width
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
@@ -950,6 +1005,27 @@ Kirigami.ApplicationWindow {
                     bridge.run = "add-contact";
                     contactLabelField.clear();
                     contactPubField.clear();
+                }
+            }
+
+            Kirigami.PromptDialog {
+                id: exportConfirmDialog
+                property string pendingPub: ""
+                title: "Exportar chave privada?"
+                subtitle: "O arquivo terá a chave privada sem proteção. Quem tiver o arquivo abre tudo que foi cifrado para esta chave. Guarde-o em local seguro."
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: exportFileDialog.open()
+            }
+
+            FileDialog {
+                id: exportFileDialog
+                title: "Salvar a chave privada como"
+                fileMode: FileDialog.SaveFile
+                onAccepted: {
+                    bridge.keychainPub = exportConfirmDialog.pendingPub;
+                    bridge.exportFile = String(selectedFile);
+                    bridge.run = "export-key";
+                    exportConfirmDialog.pendingPub = "";
                 }
             }
 
