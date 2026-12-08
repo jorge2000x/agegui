@@ -111,3 +111,39 @@ func hygieneScan(fset *token.FileSet, f *ast.File) []hygieneViolation {
 	})
 	return out
 }
+
+// Prova de que a varredura enxerga o que deveria: um código com violações
+// conhecidas tem que produzir exatamente essas violações. Sem isso, a varredura
+// poderia passar sempre sem ver nada e o teste acima seria vazio.
+func TestHygieneScannerDetectsKnownViolations(t *testing.T) {
+	src := `package p
+
+import (
+	"fmt"
+	"io"
+	"log"
+)
+
+func f(pass []byte, secret string, r io.Reader) {
+	_, _ = io.ReadAll(r)
+	_ = fmt.Errorf("falhou: %v", pass)
+	log.Printf("x %s", secret)
+	fmt.Println("ok", MinPassphraseLength)
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := hygieneScan(fset, f)
+	// Esperado: io.ReadAll, fmt.Errorf(pass), log.Printf(secret). O fmt.Println com
+	// MinPassphraseLength é constante e não pode disparar.
+	if len(got) != 3 {
+		var lines []string
+		for _, v := range got {
+			lines = append(lines, v.reason)
+		}
+		t.Fatalf("esperado 3 violações, veio %d: %s", len(got), strings.Join(lines, " | "))
+	}
+}
