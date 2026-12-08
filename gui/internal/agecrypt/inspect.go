@@ -29,9 +29,17 @@ type Header struct {
 
 // InspectHeader lê só o cabeçalho de src, sem senha e sem chave. Aceita o formato
 // binário e a armadura ASCII. Não lê o corpo cifrado.
+//
+// Erro de leitura do disco (ou do próprio src) não é problema do arquivo: volta
+// embrulhado, para a GUI não dizer "arquivo inválido" quando o problema é de E/S.
+// Só quando nenhuma leitura falhou e o cabeçalho não parsou é que vale ErrNotAge.
 func InspectHeader(src io.Reader) (Header, error) {
-	raw, err := age.ExtractHeader(ageInput(src))
+	rt := &trackingReader{r: src}
+	raw, err := age.ExtractHeader(ageInput(rt))
 	if err != nil {
+		if rt.err != nil {
+			return Header{}, fmt.Errorf("lendo o cabeçalho: %w", rt.err)
+		}
 		return Header{}, ErrNotAge
 	}
 	return parseStanzas(raw), nil
