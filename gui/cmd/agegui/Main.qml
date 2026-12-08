@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
-import org.kde.kirigami.delegates as Delegates
 
 // Janela principal, seguindo o KDE HIG (Kirigami).
 //
@@ -789,6 +788,8 @@ Kirigami.ApplicationWindow {
                     ListView {
                         id: ownList
                         clip: true
+                        // Linhas alternadas: o HIG pede isso quando cada item tem coisas à direita.
+                        Kirigami.Theme.useAlternateBackgroundColor: true
                         model: window.keysIndex.private
 
                         header: Kirigami.InlineViewHeader {
@@ -810,7 +811,7 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: Delegates.RoundedItemDelegate {
+                        delegate: ItemDelegate {
                             width: ownList.width
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
@@ -878,6 +879,8 @@ Kirigami.ApplicationWindow {
                     ListView {
                         id: contactList
                         clip: true
+                        // Linhas alternadas: o HIG pede isso quando cada item tem coisas à direita.
+                        Kirigami.Theme.useAlternateBackgroundColor: true
                         model: window.keysIndex.contacts
 
                         header: Kirigami.InlineViewHeader {
@@ -893,7 +896,7 @@ Kirigami.ApplicationWindow {
                             ]
                         }
 
-                        delegate: Delegates.RoundedItemDelegate {
+                        delegate: ItemDelegate {
                             width: contactList.width
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
