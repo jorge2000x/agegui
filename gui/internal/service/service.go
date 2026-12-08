@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/awnumar/memguard"
 	"github.com/google/renameio/v2"
@@ -125,7 +126,8 @@ func untrackTemp(name string) {
 // Se algo falha antes da publicação, o temporário é fechado e removido. O nome
 // do temporário fica registrado enquanto a operação roda, para RemoveActiveTemps.
 func transform(src, dst string, opts Options, fn func(out io.Writer, in io.Reader) error) error {
-	in, err := os.Open(src)
+	// O_NONBLOCK: um FIFO sem escritor não bloqueia aqui; a checagem de tipo abaixo recusa.
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("abrindo a origem: %w", err)
 	}

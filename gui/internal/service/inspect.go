@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"os"
+	"syscall"
 
 	"github.com/jorge2000x/agegui/gui/internal/agecrypt"
 )
@@ -18,7 +19,8 @@ import (
 // Alternativa rejeitada: ler o arquivo inteiro e devolver o tamanho. Desperdiça
 // I/O e não ajuda o usuário. Só o cabeçalho importa aqui.
 func InspectFile(src string) (agecrypt.Header, error) {
-	f, err := os.Open(src)
+	// O_NONBLOCK: um FIFO sem escritor não bloqueia aqui; a checagem de tipo abaixo recusa.
+	f, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return agecrypt.Header{}, fmt.Errorf("abrindo o arquivo: %w", err)
 	}

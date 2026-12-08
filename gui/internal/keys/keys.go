@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 	"time"
 
 	"filippo.io/age"
@@ -137,7 +138,8 @@ func WriteFile(dst string, file *memguard.LockedBuffer) error {
 // Alternativa rejeitada: io.ReadAll (vaza cópias do segredo ao crescer) e
 // bufio.Scanner por linha (copia cada linha para o heap).
 func LoadIdentities(path string) (ids []age.Identity, loosePerms bool, err error) {
-	f, err := os.Open(path)
+	// O_NONBLOCK: um FIFO sem escritor não bloqueia aqui; a checagem de tipo abaixo recusa.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false, fmt.Errorf("abrindo a chave: %w", err)
 	}
